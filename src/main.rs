@@ -2538,9 +2538,11 @@ impl App {
         if self.query.is_empty() {
             return false;
         }
+        let focused = self.matches.get(self.focus).map(|m| m.0);
         if is_key_pressed(KeyCode::Escape) {
             self.query.clear();
             self.search();
+            self.keep_search_focus(focused);
             return true;
         }
         // Every key is polled each frame so a held one keeps repeating.
@@ -2550,6 +2552,9 @@ impl App {
         if erase {
             self.query.pop();
             self.search();
+            if self.query.is_empty() {
+                self.keep_search_focus(focused);
+            }
         } else if next {
             self.focus_match(1);
         } else if back {
@@ -2560,6 +2565,18 @@ impl App {
             }
         }
         true
+    }
+
+    /// When the search closes, the tape it was on stays lifted: it becomes
+    /// the keyboard focus, as if the arrows had brought it there.
+    fn keep_search_focus(&mut self, focused: Option<usize>) {
+        let Some(i) = focused else { return };
+        self.scroll_to(i as f32 - 1.0);
+        // Near the end of the rail the scroll is clamped, and the keyboard
+        // focus would land on a neighbour instead.
+        if self.target.round() + 1.0 == i as f32 {
+            self.key_focus = true;
+        }
     }
 
     /// Recomputes the tapes matching the query and brings the first one into view.
