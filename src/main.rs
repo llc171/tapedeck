@@ -489,6 +489,15 @@ impl Layout {
         self.ruler.y - 18.0
     }
 
+    /// Room for the cover under a short tracklist: the list, down to where
+    /// it ends without a queue. The "up next" badge then sits in the gap
+    /// between the last row and the cover, so the cover keeps its place and
+    /// size whether or not anything is queued.
+    fn sleeve_area(&self) -> Rect {
+        let l = self.list;
+        Rect::new(l.x, l.y, l.w, self.deck.y - SP_L - l.y)
+    }
+
     fn list_rows(&self) -> usize {
         ((self.list.h - 50.0) / 22.0).floor() as usize
     }
@@ -2134,7 +2143,7 @@ impl App {
             let len = self.albums[i].tracks.len() as f32;
             let rows = lay.list_rows() as f32;
             let shown = lay.list_rows().min(self.albums[i].tracks.len());
-            let sleeve = self.sleeve_layout(lay.list, i, shown).map(|(art, _)| art).filter(|art| art.contains(mouse));
+            let sleeve = self.sleeve_layout(lay.sleeve_area(), i, shown).map(|(art, _)| art).filter(|art| art.contains(mouse));
             let on_sleeve = sleeve.is_some();
             if let (Some(art), true, true) = (sleeve, wheel != 0.0, self.sleeve_back) {
                 let max = self.sleeve_back_rows(art, i).2 as f32;
@@ -4400,7 +4409,7 @@ impl App {
                     f.draw(&right, row.right() - 6.0 - rw, y + 14.0, 11.0, right_color, false);
                     f.draw(&f.fit(&t.title, 12.0, false, row.w - 60.0 - rw), row.x + 44.0, y + 14.0, 12.0, color, false);
                 }
-                self.draw_sleeve(l, i, a.tracks.len().min(rows));
+                self.draw_sleeve(lay.sleeve_area(), i, a.tracks.len().min(rows));
             }
         }
 
