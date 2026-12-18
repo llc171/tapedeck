@@ -692,6 +692,53 @@ fn window_reel(c: Vec2, pack: f32, angle: f32) {
     draw_circle(c.x, c.y, 4.0, Color::from_rgba(226, 226, 222, 255));
 }
 
+/// The window in a tape face, in face-texture pixels.
+pub fn face_window() -> Rect {
+    Rect::new(FACE_W / 2.0 - 132.0, 104.0, 264.0, 78.0)
+}
+
+/// Radii of the tape packed on the face window's two reels, with `wound`
+/// (0..1) of the tape on the take-up (right) reel.
+pub fn face_window_packs(wound: f32) -> (f32, f32) {
+    (19.0 + 17.0 * wound, 19.0 + 17.0 * (1.0 - wound))
+}
+
+/// The inside of a tape face's window at `win`: smoked plastic, the two
+/// reels with their packs of tape, guide rollers, the printed minute scale
+/// and the glass rim. With `clip`, the reels are cut to the window, which
+/// needs the target to be drawn at one pixel per unit.
+pub fn face_window_inside(win: Rect, packs: (f32, f32), angles: (f32, f32), clip: bool) {
+    let scale = Color::new(1.0, 1.0, 1.0, 0.55);
+    round_rect(win, 39.0, Color::from_rgba(16, 16, 19, 255));
+    let (lc, rc) = (vec2(win.x + 50.0, win.center().y), vec2(win.right() - 50.0, win.center().y));
+    let (left, right) = packs;
+    if clip {
+        let gl = unsafe { get_internal_gl() };
+        gl.quad_gl.scissor(Some((win.x as i32, win.y as i32, win.w as i32, win.h as i32)));
+    }
+    window_reel(lc, left, angles.0);
+    window_reel(rc, right, angles.1);
+    draw_line(lc.x, lc.y + left, rc.x, rc.y + right, 2.0, Color::from_rgba(58, 40, 26, 255));
+    if clip {
+        let gl = unsafe { get_internal_gl() };
+        gl.quad_gl.scissor(None);
+    }
+    // Guide rollers at the window's lower corners.
+    for x in [win.x + 22.0, win.right() - 22.0] {
+        draw_circle(x, win.bottom() - 11.0, 4.5, Color::from_rgba(200, 200, 196, 255));
+        draw_circle(x, win.bottom() - 11.0, 1.8, Color::from_rgba(60, 60, 64, 255));
+    }
+    // Printed minute scale between the reels, 0 to 30 each way from the middle.
+    for k in -6..=6 {
+        let x = win.center().x + k as f32 * 6.0;
+        let tall = k % 2 == 0;
+        draw_rectangle(x - 0.5, win.y + 8.0, 1.0, if tall { 7.0 } else { 4.0 }, scale);
+    }
+    // Glass: a soft reflection along the top and a rim.
+    draw_rectangle(win.x + 30.0, win.y + 6.0, win.w - 60.0, 5.0, Color::new(1.0, 1.0, 1.0, 0.09));
+    round_rect_lines(win, 39.0, 2.0, Color::new(1.0, 1.0, 1.0, 0.28));
+}
+
 /// Paints a cassette front into `target`: dark shell, full-bleed label with
 /// the album art and printed text, a smoked window showing the reels, and
 /// the small parts real tapes have (screws, head openings, printed marks).
@@ -711,7 +758,7 @@ pub fn render_face(
     let label = Rect::new(22.0, 18.0, FACE_W - 44.0, 214.0);
     let header = Rect::new(label.x, label.y, label.w, HEADER_H);
     let band = Rect::new(label.x, label.bottom() - BAND_H, label.w, BAND_H);
-    let win = Rect::new(FACE_W / 2.0 - 132.0, 104.0, 264.0, 78.0);
+    let win = face_window();
     let mut labels = Vec::with_capacity(11);
     let mut print = |text: &str, x: f32, y: f32, size: f32, color: Color, bold: bool| {
         labels.push((text.to_owned(), x, y, size as u16, color, bold));
@@ -855,30 +902,7 @@ pub fn render_face(
 
     // Window: smoked plastic over two reels and the tape between them.
     round_rect(Rect::new(win.x - 4.0, win.y - 4.0, win.w + 8.0, win.h + 8.0), 43.0, Color::from_rgba(4, 4, 5, 255));
-    round_rect(win, 39.0, Color::from_rgba(16, 16, 19, 255));
-    let (lc, rc) = (vec2(win.x + 50.0, win.center().y), vec2(win.right() - 50.0, win.center().y));
-    let (left, right) = (19.0 + 17.0 * wound, 19.0 + 17.0 * (1.0 - wound));
-    let gl = unsafe { get_internal_gl() };
-    gl.quad_gl.scissor(Some((win.x as i32, win.y as i32, win.w as i32, win.h as i32)));
-    window_reel(lc, left, 0.4 + wound);
-    window_reel(rc, right, 1.3 - wound);
-    draw_line(lc.x, lc.y + left, rc.x, rc.y + right, 2.0, Color::from_rgba(58, 40, 26, 255));
-    let gl = unsafe { get_internal_gl() };
-    gl.quad_gl.scissor(None);
-    // Guide rollers at the window's lower corners.
-    for x in [win.x + 22.0, win.right() - 22.0] {
-        draw_circle(x, win.bottom() - 11.0, 4.5, Color::from_rgba(200, 200, 196, 255));
-        draw_circle(x, win.bottom() - 11.0, 1.8, Color::from_rgba(60, 60, 64, 255));
-    }
-    // Printed minute scale between the reels, 0 to 30 each way from the middle.
-    for k in -6..=6 {
-        let x = win.center().x + k as f32 * 6.0;
-        let tall = k % 2 == 0;
-        draw_rectangle(x - 0.5, win.y + 8.0, 1.0, if tall { 7.0 } else { 4.0 }, scale);
-    }
-    // Glass: a soft reflection along the top and a rim.
-    draw_rectangle(win.x + 30.0, win.y + 6.0, win.w - 60.0, 5.0, Color::new(1.0, 1.0, 1.0, 0.09));
-    round_rect_lines(win, 39.0, 2.0, Color::new(1.0, 1.0, 1.0, 0.28));
+    face_window_inside(win, face_window_packs(wound), (0.4 + wound, 1.3 - wound), true);
 
     // Lower shell: head openings, guide holes and printed marks.
     let (top, bottom) = (FACE_H - 84.0, FACE_H - 4.0);
