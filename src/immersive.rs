@@ -18,7 +18,7 @@ const SIDE_GAP: f32 = 88.0;
 const MIN_TEXT_W: f32 = 320.0;
 /// Seconds the floating player takes to come in.
 const ENTER_TIME: f64 = 0.9;
-/// Seconds without input before the pointer and the hints go away.
+/// Seconds without input before the pointer and the way out go away.
 const IDLE: f64 = 2.5;
 
 /// Where the floating player's parts go in the current window.
@@ -106,7 +106,7 @@ impl App {
         }
     }
 
-    /// How present the hints and the way out are: they fade once the
+    /// How present the way out is: it fades once the
     /// mouse and keyboard have been left alone for a moment.
     fn chrome(&self) -> f32 {
         1.0 - ((get_time() - self.active_at - IDLE) as f32).clamp(0.0, 1.0)
@@ -403,7 +403,7 @@ impl App {
             f.draw(&text, (sw - w) / 2.0, (p.card.bottom() + 28.0).min(sh - 40.0), 11.0, Color { a: 0.4 + 0.6 * chrome, ..DIM }, false);
         }
 
-        // The way back and the keys, out of the way once nothing is touched.
+        // The way back, out of the way once nothing is touched.
         if chrome > 0.0 {
             let mouse: Vec2 = mouse_position().into();
             let hot = p.exit.contains(mouse);
@@ -411,10 +411,6 @@ impl App {
             round_rect_lines(p.exit, R_CHIP, 1.0, Color::new(1.0, 1.0, 1.0, if hot { 0.8 } else { 0.35 } * chrome));
             let label = if hot { INK } else { DIM };
             f.draw("ESC  LIBRARY", p.exit.x + 8.0, p.exit.y + 15.0, 10.0, Color { a: chrome, ..label }, true);
-            let hint = "SPACE  PLAY / PAUSE     ← →  SEEK     ↑ ↓  TRACK     WHEEL  VOLUME     F11  FULLSCREEN";
-            let hint = f.fit(hint, 11.0, false, sw - 2.0 * SP_L);
-            let w = f.width(&hint, 11.0, false);
-            f.draw(&hint, (sw - w) / 2.0, sh - SP_L, 11.0, Color { a: 0.8 * chrome, ..DIM }, false);
         }
     }
 
