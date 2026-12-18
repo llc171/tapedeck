@@ -64,10 +64,29 @@ impl Player {
     }
 }
 
+fn smoothstep(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
 fn ease(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
     1.0 - (1.0 - x).powi(3)
 }
+
+/// The cover's own color, however grey, at a middle lightness: it tints
+/// the light around the player and the shade at the window's edges.
+fn cover_tone(avg: Option<[u8; 3]>) -> Color {
+    let Some([r, g, b]) = avg else { return Color::new(0.6, 0.6, 0.62, 1.0) };
+    let (h, s, _) = macroquad::color::rgb_to_hsl(Color::from_rgba(r, g, b, 255));
+    macroquad::color::hsl_to_rgb(h, (s * 1.4).min(0.65), 0.6)
+}
+
+/// Seconds the track's text takes to come in, and between one line's start and the next's.
+const TEXT_IN: f32 = 0.5;
+const TEXT_STAGGER: f32 = 0.07;
+/// How long the lyrics take to move up a line.
+const LYRIC_SCROLL: f64 = 0.5;
 
 impl App {
     pub(crate) fn set_immersive(&mut self, on: bool) {
@@ -78,6 +97,7 @@ impl App {
         self.immersive_at = get_time();
         self.immersive_tape = None;
         self.immersive_prev = None;
+        self.immersive_text = (None, 0);
         // Whatever was half done in the library is put down.
         self.flipped = None;
         self.card_cursor = None;
@@ -112,6 +132,17 @@ impl App {
         1.0 - ((get_time() - self.active_at - IDLE) as f32).clamp(0.0, 1.0)
     }
 
+    /// The playing cover's tone, crossing over from the last tape's while
+    /// the tapes are swapped.
+    fn tone(&self) -> Color {
+        let of = |i: Option<usize>| cover_tone(i.and_then(|i| self.tapes[i].average));
+        let now = of(self.current);
+        let Some(prev) = self.immersive_prev.and_then(|id| self.index_of(id)) else { return now };
+        let was = of(Some(prev));
+        let t = ease((get_time() - self.immersive_load_at) as f32);
+        Color::new(was.r + (now.r - was.r) * t, was.g + (now.g - was.g) * t, was.b + (now.b - was.b) * t, 1.0)
+    }
+
     fn player(&self) -> Player {
         let (sw, sh) = (screen_width(), screen_height());
         let f = &self.fonts;
@@ -128,8 +159,8 @@ impl App {
             None => vec!["NO TAPE IN THE DECK".into()],
         };
 
-        // Beside the player: the text from the top of the column, the
-        // progress, keys and format line along its foot.
+        // Beside the player: the text, then the progress, keys and format
+        // line right under it, the whole column centered on the player.
         let card_w = (sw - 2.0 * SP_L).min(1240.0);
         let controls = 44.0 + 64.0;
         let tall = head + 2.0 * big_line + 32.0 + lyric_h * big_lyrics + 16.0 + controls;
@@ -141,15 +172,19 @@ impl App {
         let text_w = card_w - 2.0 * PAD - sway - tape_w - SIDE_GAP;
         if text_w >= MIN_TEXT_W && tape_w >= 240.0 {
             let title = wrap(text_w, big_title);
-            // Room for a two-line title, so the card keeps its size between tracks.
+            // Room for a two-line title, so the player stays put between tracks.
             let content_h = (tape_w * aspect + TAPE_GAP).max(tall);
             let card = Rect::new((sw - card_w) / 2.0, ((sh - content_h - 2.0 * PAD) / 2.0).max(SP_S), card_w, content_h + 2.0 * PAD);
             let top = card.y + PAD;
-            let bottom = top + content_h;
-            let text = Rect::new(card.x + PAD + sway + tape_w + SIDE_GAP, top, text_w, content_h);
+            let tape_y = top + (content_h - TAPE_GAP) / 2.0;
+            let lines = head + title.len() as f32 * big_line + 40.0 + lyric_h * big_lyrics;
+            let column = lines + 24.0 + controls;
+            let col_top = (tape_y - column / 2.0).clamp(top, top + content_h - column);
+            let bottom = col_top + column;
+            let text = Rect::new(card.x + PAD + sway + tape_w + SIDE_GAP, col_top, text_w, column);
             let x = text.x;
-            let head_y = top + 11.0;
-            let mut y = top + head + title.len() as f32 * big_line + 6.0;
+            let head_y = col_top + 11.0;
+            let mut y = col_top + head + title.len() as f32 * big_line + 6.0;
             let by_y = y + 22.0;
             y += 40.0;
             let lyric = synced.then(|| Rect::new(x, y, text_w, lyric_h * big_lyrics));
@@ -161,7 +196,7 @@ impl App {
             ];
             return Player {
                 card,
-                tape: vec2(card.x + PAD + sway + tape_w / 2.0, top + (content_h - TAPE_GAP) / 2.0),
+                tape: vec2(card.x + PAD + sway + tape_w / 2.0, tape_y),
                 tape_w,
                 text,
                 centered: false,
@@ -244,6 +279,14 @@ impl App {
             self.immersive_prev = self.immersive_tape;
             self.immersive_tape = shown;
             self.immersive_load_at = get_time();
+        }
+        // New words to show: they come in line by line, after the tape
+        // when it is a new one.
+        let text = (shown, self.track);
+        if text != self.immersive_text {
+            let new_tape = text.0 != self.immersive_text.0;
+            self.immersive_text = text;
+            self.immersive_text_at = get_time() + if new_tape { 0.35 } else { 0.0 };
         }
         if self.immersive_prev.is_some() && self.swap_done() {
             self.immersive_prev = None;
@@ -338,39 +381,52 @@ impl App {
         let enter = ease(((now - self.immersive_at) / ENTER_TIME) as f32);
         let chrome = self.chrome();
 
-        // Darken the top and bottom of the cover so the card stands out.
-        let shade = |x: f32, y: f32, a: u8| Vertex { position: vec3(x, y, 0.0), uv: Vec2::ZERO, color: [0, 0, 0, a], normal: Vec4::ZERO };
-        for (y0, y1, a0, a1) in [(0.0, sh * 0.35, 150, 0), (sh * 0.55, sh, 0, 210)] {
+        // Shade the top and bottom of the cover, in a deep version of its
+        // tone rather than plain black, so the edges keep its color.
+        let tone = self.tone();
+        let deep = |c: f32| (c * 0.12 * 255.0) as u8;
+        let shade = |x: f32, y: f32, a: u8| Vertex { position: vec3(x, y, 0.0), uv: Vec2::ZERO, color: [deep(tone.r), deep(tone.g), deep(tone.b), a], normal: Vec4::ZERO };
+        for (y0, y1, a0, a1) in [(0.0, sh * 0.35, 160, 0), (sh * 0.55, sh, 0, 220)] {
             let vertices = vec![shade(0.0, y0, a0), shade(sw, y0, a0), shade(sw, y1, a1), shade(0.0, y1, a1)];
             draw_mesh(&Mesh { vertices, indices: vec![0, 1, 2, 0, 2, 3], texture: None });
         }
+        let beat = if self.audio.is_playing() { self.beat } else { 0.0 };
         if self.current.is_some() {
-            // The tape lights the air around it in its cover's color.
-            self.radial_glow(p.tape, p.tape_w * 1.15, 0.3 * enter);
+            // The player lights the air around it in its cover's tone,
+            // a little brighter on the beat.
+            self.radial_glow_in(p.tape, p.tape_w * 1.3, (0.28 + 0.12 * beat) * enter, tone);
         }
-
 
         {
             let t = now as f32;
-            // Bobbing gently, in pixels above its resting height.
-            let lift = 6.0 + 6.0 * (t * 0.9).sin();
+            // Bobbing gently, in pixels above its resting height, and
+            // hopping a little on the beat.
+            let lift = 6.0 + 6.0 * (t * 0.9).sin() + 5.0 * beat;
             let h = p.tape_w * walkman::ASPECT;
-            // A soft shadow on the card that tightens as the player comes down.
+            // A soft shadow below that tightens and darkens as the player comes down.
             let spread = 1.0 - lift / 40.0;
+            let dark = 1.25 - lift / 24.0;
             let shadow_y = p.tape.y + h / 2.0 + TAPE_GAP * 0.45;
             for (k, a) in [(1.0, 0.10), (0.78, 0.12), (0.56, 0.16)] {
                 let rx = p.tape_w * 0.46 * k * spread;
-                draw_ellipse(p.tape.x, shadow_y, rx, 7.0 * k, 0.0, Color::new(0.0, 0.0, 0.0, a * enter));
+                draw_ellipse(p.tape.x, shadow_y, rx, 7.0 * k, 0.0, Color::new(0.0, 0.0, 0.0, a * dark * enter));
             }
             self.draw_walkman(p.tape, p.tape_w, lift, enter);
         }
 
-        // What is playing: under the player, centered, or beside it.
+        // What is playing: under the player, centered, or beside it. Each
+        // line rises into place and fades in a moment after the one above.
         let column = p.text;
-        let put = |text: &str, y: f32, size: f32, color: Color, bold: bool| {
+        let since = (now - self.immersive_text_at) as f32;
+        let appear = |k: usize| ease((since - TEXT_STAGGER * k as f32) / TEXT_IN);
+        let put = |text: &str, y: f32, size: f32, color: Color, bold: bool, k: usize| {
+            let a = appear(k);
+            if a <= 0.0 {
+                return;
+            }
             let text = f.fit(text, size, bold, column.w);
             let x = if p.centered { column.center().x - f.width(&text, size, bold) / 2.0 } else { column.x };
-            f.draw(&text, x, y, size, color, bold);
+            f.draw(&text, x, y + (1.0 - a) * 14.0, size, Color { a: color.a * a, ..color }, bold);
         };
         let head = match self.current {
             Some(i) => {
@@ -379,17 +435,21 @@ impl App {
             }
             None => "PRESS SPACE TO PLAY THE TAPE IN FRONT, OR ESC TO CHOOSE ONE".into(),
         };
-        put(&head, p.head_y, 11.0, DIM, false);
+        put(&head, p.head_y, 11.0, DIM, false, 0);
         for (k, line) in p.title.iter().enumerate() {
-            put(line, p.head_y + 13.0 + p.title_size + k as f32 * p.title_line, p.title_size, INK, true);
+            put(line, p.head_y + 13.0 + p.title_size + k as f32 * p.title_line, p.title_size, INK, true, 1 + k);
         }
+        let after_title = 1 + p.title.len();
         if let Some(i) = self.current {
             let a = &self.albums[i];
             let by = [a.artist.as_str(), a.album.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ·  ");
-            put(&by.to_uppercase(), p.by_y, 14.0, self.accent, false);
+            put(&by.to_uppercase(), p.by_y, 14.0, self.accent, false, after_title);
         }
         if let Some(r) = p.lyric {
-            self.draw_immersive_lyric(r, p.centered, p.lyric_scale);
+            let a = appear(after_title + 1);
+            if a > 0.0 {
+                self.draw_immersive_lyric(Rect { y: r.y + (1.0 - a) * 14.0, ..r }, p.centered, p.lyric_scale, a);
+            }
         }
         self.draw_immersive_progress(&p);
         self.draw_immersive_keys(&p);
@@ -463,49 +523,70 @@ impl App {
     }
 
     /// The sung line, filling with the accent as it goes, and the next one.
-    fn draw_immersive_lyric(&self, r: Rect, centered: bool, scale: f32) {
+    /// When a line is done the lyrics move up: it rises away, the next one
+    /// grows into its place and the one after comes up from below. `fade`
+    /// dims all of it while the track's text comes in.
+    fn draw_immersive_lyric(&self, r: Rect, centered: bool, scale: f32, fade: f32) {
         let Some(Lyrics::Synced(lines)) = &self.lyrics else { return };
         let f = &self.fonts;
-        let small = 13.0 * scale;
+        let (small, big) = (13.0 * scale, 20.0 * scale);
         let start = |w: f32| if centered { r.center().x - w / 2.0 } else { r.x };
+        let (sung_y, next_y) = (r.y + 24.0 * scale, r.y + 50.0 * scale);
+        let step = next_y - sung_y;
+        let draw = |text: &str, y: f32, size: f32, bold: bool, color: Color, a: f32| {
+            if a > 0.005 {
+                let text = f.fit(text, size, bold, r.w);
+                f.draw(&text, start(f.width(&text, size, bold)), y, size, Color { a: a * fade, ..color }, bold);
+            }
+        };
         let pos = self.audio.position().as_secs_f32() + 0.2;
         let focus = self.lyric_focus(lines, pos);
         let Some(line) = lines.get(focus).filter(|l| l.at <= pos) else {
             if let Some(first) = lines.first() {
-                let text = f.fit(&first.words, small, false, r.w);
-                f.draw(&text, start(f.width(&text, small, false)), r.y + 50.0 * scale, small, DIM, false);
+                draw(&first.words, next_y, small, false, DIM, 1.0);
             }
             return;
         };
-        // A new line slides up into place and fades in.
-        let t = (((get_time() - self.lyric_change.1) / 0.35) as f32).clamp(0.0, 1.0);
-        let settle = 1.0 - (1.0 - t).powi(3);
-        let dy = (1.0 - settle) * 12.0;
-        let alpha = 0.35 + 0.65 * settle;
+        let t = ((get_time() - self.lyric_change.1) / LYRIC_SCROLL) as f32;
+        let settle = smoothstep(t);
+        // How far below its place everything still is.
+        let shift = (1.0 - settle) * step;
 
-        let size = 20.0 * scale;
+        // The line just sung, rising away in the accent.
+        if settle < 1.0 && focus > 0 {
+            let prev = &lines[focus - 1];
+            if !prev.words.is_empty() {
+                draw(&prev.words, sung_y - settle * step * 0.8, big, true, self.accent, (1.0 - settle).powi(2));
+            }
+        }
+
+        // The line being sung: still small as it leaves the next line's
+        // place, full size by the time it gets to its own.
         let text = if line.words.is_empty() { ". . ." } else { line.words.as_str() };
-        let text = f.fit(text, size, true, r.w);
-        let w = f.width(&text, size, true);
-        let (x, base) = (start(w), r.y + 24.0 * scale + dy);
-        f.draw(&text, x, base, size, Color { a: alpha, ..DIM }, true);
+        let base = sung_y + shift;
+        draw(text, base, small, false, DIM, 0.6 * (1.0 - settle));
+        let alpha = settle;
+        let fitted = f.fit(text, big, true, r.w);
+        let w = f.width(&fitted, big, true);
+        let x = start(w);
+        f.draw(&fitted, x, base, big, Color { a: alpha * fade, ..DIM }, true);
         // Same pace as the lyrics on the stage; see `draw_lyrics`.
         let next_at = lines.get(focus + 1).map(|l| l.at).unwrap_or(line.at + 4.0);
         let gap = (next_at - line.at).max(0.1);
         let (share, per_char) = self.settings.lyric_pace();
-        let sung = (0.5 + text.chars().count() as f32 * per_char).min(gap * share).max(0.3);
+        let sung = (0.5 + fitted.chars().count() as f32 * per_char).min(gap * share).max(0.3);
         let lit = ((pos - line.at) / sung).clamp(0.0, 1.0) * w;
         if lit > 0.0 {
             let gl = unsafe { get_internal_gl() };
-            gl.quad_gl.scissor(Some((x as i32, (base - size) as i32, lit.ceil() as i32, (size * 1.4) as i32)));
-            f.draw(&text, x, base, size, Color { a: alpha, ..self.accent }, true);
+            gl.quad_gl.scissor(Some((x as i32, (base - big) as i32, lit.ceil() as i32, (big * 1.4) as i32)));
+            f.draw(&fitted, x, base, big, Color { a: alpha * fade, ..self.accent }, true);
             let gl = unsafe { get_internal_gl() };
             gl.quad_gl.scissor(None);
         }
+
+        // The next line, coming up from below.
         if let Some(next) = lines.get(focus + 1).filter(|l| !l.words.is_empty()) {
-            let text = f.fit(&next.words, small, false, r.w);
-            let c = Color { a: 0.6 * alpha, ..DIM };
-            f.draw(&text, start(f.width(&text, small, false)), r.y + 50.0 * scale + dy, small, c, false);
+            draw(&next.words, next_y + shift, small, false, DIM, 0.6 * settle);
         }
     }
 
