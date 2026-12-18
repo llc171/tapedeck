@@ -60,6 +60,16 @@ pub fn copy_render_target(from: &RenderTarget, to: &RenderTarget) {
     filter_tape_texture(&to.texture);
 }
 
+/// A plain render target the size of `from` holding a copy of it (see
+/// `copy_render_target`), so a texture painted once through a multisampled
+/// target can be kept without its multisample buffer.
+pub fn plain_copy(from: &RenderTarget) -> RenderTarget {
+    let to = render_target_ex(from.texture.width() as u32, from.texture.height() as u32, RenderTargetParams { sample_count: 1, depth: false });
+    to.texture.set_filter(FilterMode::Linear);
+    copy_render_target(from, &to);
+    to
+}
+
 pub fn filter_tape_texture(texture: &Texture2D) {
     let id = texture.raw_miniquad_id();
     let gl = unsafe { get_internal_gl() };

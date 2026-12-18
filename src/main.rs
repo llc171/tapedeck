@@ -1843,13 +1843,18 @@ impl App {
                     .iter()
                     .map(|t| (t.title.clone(), t.duration.map(|d| fmt_time(d.as_secs_f32())).unwrap_or_default()))
                     .collect();
-                let target = match self.jcard.take() {
-                    Some((_, _, rt)) => rt,
-                    None => face_target(gfx::JCARD_SCALE),
-                };
+                // Painted multisampled, kept as a plain copy.
+                let painted = face_target(gfx::JCARD_SCALE);
                 let plays = self.plays.get(&album.rel).copied().unwrap_or(0);
                 let hires = album.tracks.iter().any(|t| t.hires);
-                gfx::render_jcard(&target, &self.fonts, &album.album, &album.artist, &tracks, page, plays, hires);
+                gfx::render_jcard(&painted, &self.fonts, &album.album, &album.artist, &tracks, page, plays, hires);
+                let target = match self.jcard.take() {
+                    Some((_, _, rt)) => {
+                        gfx::copy_render_target(&painted, &rt);
+                        rt
+                    }
+                    None => gfx::plain_copy(&painted),
+                };
                 self.jcard = Some((i, page, target));
             }
         }
@@ -4732,6 +4737,8 @@ impl App {
         let Some((art, chips)) = self.sleeve_layout(l, i, rows) else { return };
         match self.sleeve_turn {
             t if t <= 0.0 || t >= 1.0 => {
+                // The turn's painted sides are only needed while it turns.
+                self.sleeve_faces.borrow_mut().take();
                 draw_rectangle(art.x + 4.0, art.y + 6.0, art.w, art.h, Color::new(0.0, 0.0, 0.0, 0.5));
                 if t <= 0.0 { self.draw_sleeve_front(art, i) } else { self.draw_sleeve_back(art, i) }
                 let hovered = art.contains(mouse_position().into());
@@ -5228,14 +5235,16 @@ impl App {
         let mut cache = self.deck_cache.borrow_mut();
         if cache.as_ref().is_none_or(|(r, _)| *r != d) {
             let rt = render_target_ex(d.w as u32, d.h as u32, RenderTargetParams { sample_count: CANVAS_SAMPLES, depth: false });
-            rt.texture.set_filter(FilterMode::Nearest);
             let mut cam = Camera2D::from_display_rect(d);
             cam.render_target = Some(rt.clone());
             set_camera(&cam);
             clear_background(Color::new(0.0, 0.0, 0.0, 0.0));
             self.draw_deck_body(lay);
+            // Kept as a plain copy, drawn pixel for pixel.
+            let kept = gfx::plain_copy(&rt);
+            kept.texture.set_filter(FilterMode::Nearest);
             set_camera(&self.ui_camera());
-            *cache = Some((d, rt));
+            *cache = Some((d, kept));
         }
         if let Some((_, rt)) = cache.as_ref() {
             let params = DrawTextureParams { dest_size: Some(d.size()), flip_y: true, ..Default::default() };
