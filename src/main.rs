@@ -2552,9 +2552,39 @@ impl App {
     /// used or is moving; a running tape only needs its reels, meters and
     /// lyrics kept smooth; a still deck can idle.
     fn frame_budget(&self) -> f32 {
+        if self.busy() {
+            0.0
+        } else if self.audio.is_playing() || self.immersive {
+            // The floating tape keeps drifting even when paused.
+            self.settings.playing_frame()
+        } else {
+            self.settings.idle_frame()
+        }
+    }
+
+    /// Nothing is being used, moving or playing: the picture only changes
+    /// when something is done to it.
+    fn quiet(&self) -> bool {
+        !self.busy() && !self.audio.is_playing() && !self.immersive
+    }
+
+    /// A fingerprint of what a quiet frame would show, to tell whether it
+    /// needs drawing again. Anything done with the mouse or keys makes the
+    /// app busy for a while, so this only needs what can change without them.
+    fn scene_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (screen_width().to_bits(), screen_height().to_bits(), self.scroll.to_bits(), self.target.to_bits(), self.grid_scroll.to_bits()).hash(&mut h);
+        (self.current, self.track, self.hover, self.flipped, self.view == View::Grid, self.show_settings, self.show_help).hash(&mut h);
+        (self.audio.is_playing(), self.audio.position().as_secs(), self.volume.to_bits(), self.queue.len(), self.query.len()).hash(&mut h);
+        (self.toast.as_ref().map(|t| t.1.to_bits()), self.rec, self.renaming, self.lyric_change.0).hash(&mut h);
+        h.finish()
+    }
+
+    fn busy(&self) -> bool {
         let now = get_time();
         let recent = |at: f64, span: f64| now - at < span;
-        let busy = recent(self.active_at, 3.0)
+        recent(self.active_at, 3.0)
             || self.settling
             || recent(self.lyric_change.1, 0.6)
             || (self.immersive && recent(self.immersive_text_at.max(self.immersive_load_at), 1.6))
@@ -2567,15 +2597,7 @@ impl App {
             || self.rescan.is_some()
             || !self.colors_saved
             || self.has_dirty_kept_face()
-            || (self.accent.r - self.accent_goal.r).abs() + (self.accent.g - self.accent_goal.g).abs() + (self.accent.b - self.accent_goal.b).abs() > 0.01;
-        if busy {
-            0.0
-        } else if self.audio.is_playing() || self.immersive {
-            // The floating tape keeps drifting even when paused.
-            self.settings.playing_frame()
-        } else {
-            self.settings.idle_frame()
-        }
+            || (self.accent.r - self.accent_goal.r).abs() + (self.accent.g - self.accent_goal.g).abs() + (self.accent.b - self.accent_goal.b).abs() > 0.01
     }
 
     /// Seeks the playing track by `by` seconds, winding the reels that way.
@@ -2996,7 +3018,8 @@ impl App {
         self.settling = moving
             || self.scroll != self.target
             || self.grid_scroll != self.grid_target
-            || self.slot_in < 1.0
+            // Only while a tape is on its way in: an empty deck never fills.
+            || (self.current.is_some() && self.slot_in < 1.0)
             || self.reel_rush != 0.0
             || (0.01..0.99).contains(&self.reel_speed);
         // The deck takes the tape once it has flown off the stage towards it.
@@ -5666,6 +5689,9 @@ async fn main() {
     let every = profile_env.and_then(|v| v.parse::<u32>().ok()).filter(|&n| n > 1).unwrap_or(240);
     let mut spent = [0.0f64; 8];
     let mut slept = 0.0f32;
+    // The last scene drawn while quiet, and when.
+    let mut drawn: Option<(u64, f64)> = None;
+    let mut draws = 0u32;
     loop {
         let frame_start = get_time();
         let mut clock = std::time::Instant::now();
@@ -5692,24 +5718,36 @@ async fn main() {
         app.render_faces();
         lap(2);
 
-        let lay = app.layout();
-        app.ensure_canvas();
-        set_camera(&app.ui_camera());
-        clear_background(FRAME_BG);
-        app.draw_backdrop();
-        if app.immersive {
-            lap(3);
-            app.draw_immersive();
-            lap(4);
-        } else {
-            app.draw_frame(&lay);
-            lap(3);
-            app.draw_stage(&lay);
-            lap(4);
-            app.draw_side(&lay);
-        }
-        if app.show_settings {
-            app.draw_settings();
+        // A quiet deck is drawn again only when what it shows has changed,
+        // and once a second in case something slipped past the fingerprint;
+        // in between the canvas is shown as it is.
+        let key = app.quiet().then(|| app.scene_key());
+        let fresh = match (key, drawn) {
+            (Some(key), Some((last, at))) => key == last && frame_start - at < 1.0 && app.canvas.is_some(),
+            _ => false,
+        };
+        drawn = key.map(|key| if fresh { drawn.unwrap() } else { (key, frame_start) });
+        if !fresh {
+            draws += 1;
+            let lay = app.layout();
+            app.ensure_canvas();
+            set_camera(&app.ui_camera());
+            clear_background(FRAME_BG);
+            app.draw_backdrop();
+            if app.immersive {
+                lap(3);
+                app.draw_immersive();
+                lap(4);
+            } else {
+                app.draw_frame(&lay);
+                lap(3);
+                app.draw_stage(&lay);
+                lap(4);
+                app.draw_side(&lay);
+            }
+            if app.show_settings {
+                app.draw_settings();
+            }
         }
         lap(5);
         app.present();
@@ -5719,8 +5757,10 @@ async fn main() {
         if profile && frames % every == 0 {
             let names = ["input", "tick", "faces", "frame", "stage", "side", "present", "swap"];
             let line: Vec<String> = names.iter().zip(spent).map(|(n, t)| format!("{n} {:.2}ms", t * 1000.0 / every as f64)).collect();
-            eprintln!("[profile] {}  ({:.0} fps)", line.join("  "), get_fps());
+            let state = if app.audio.is_playing() { "playing" } else if app.quiet() { "quiet" } else { "busy" };
+            eprintln!("[profile] {}  ({:.0} fps, drew {draws}/{every}, {state})", line.join("  "), get_fps());
             spent = [0.0; 8];
+            draws = 0;
         }
         if let Some(path) = &shot {
             if frames == shot_frame {
