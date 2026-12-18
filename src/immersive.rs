@@ -349,8 +349,6 @@ impl App {
             self.radial_glow(p.tape, p.tape_w * 1.15, 0.3 * enter);
         }
 
-        round_rect(p.card, R_PANEL, Color::new(0.02, 0.02, 0.025, 0.55));
-        round_rect_lines(p.card, R_PANEL, 1.5, Color::new(1.0, 1.0, 1.0, 0.16));
 
         {
             let t = now as f32;
