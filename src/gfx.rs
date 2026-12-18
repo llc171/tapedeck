@@ -113,26 +113,81 @@ impl std::hash::Hasher for Fx {
 
 type FxBuild = std::hash::BuildHasherDefault<Fx>;
 
-/// A parsed font and the characters it has glyphs for.
+/// A font file and the characters it has glyphs for. Glyph outlines are
+/// read from the file's bytes only when a glyph is drawn or measured.
 struct Face {
-    font: fontdue::Font,
+    font: ab_glyph::FontVec,
+    /// Font units per em: sizes are pixels per em.
+    units_per_em: f32,
     path: String,
     chars: HashSet<char, FxBuild>,
 }
 
+/// A rasterized glyph: its coverage, `width` by `height`, and where it
+/// sits, in whole pixels from the pen with y up (as fontdue placed it).
+struct Raster {
+    xmin: f32,
+    ymin: f32,
+    width: usize,
+    height: usize,
+    advance: f32,
+    coverage: Vec<u8>,
+}
+
 impl Face {
-    /// Reads and parses a font file. Big fonts (the CJK one has ~45k glyphs)
-    /// take a while, so this runs off the main thread where it can.
+    /// Reads a font file (the first font of a collection). Listing its
+    /// characters is most of the work, so this runs off the main thread
+    /// where it can.
     fn parse(path: &str) -> Option<Face> {
+        use ab_glyph::Font as _;
         let bytes = std::fs::read(path).ok()?;
-        let font = fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).ok()?;
-        let chars = font.chars().keys().copied().collect();
-        Some(Face { font, path: path.to_string(), chars })
+        let font = ab_glyph::FontVec::try_from_vec_and_index(bytes, 0).ok()?;
+        let units_per_em = font.units_per_em().unwrap_or_else(|| font.height_unscaled()).max(1.0);
+        let chars = font.codepoint_ids().map(|(_, c)| c).collect();
+        Some(Face { font, units_per_em, path: path.to_string(), chars })
     }
 
-    /// Whitespace and control characters draw as blanks in any font.
+    /// Whitespace and control characters draw as blanks in any font. The
+    /// character list can miss some the font maps (ab_glyph lists one cmap
+    /// subtable), so a miss asks the font itself.
     fn has(&self, c: char) -> bool {
-        c.is_whitespace() || c.is_control() || self.chars.contains(&c)
+        use ab_glyph::Font as _;
+        c.is_whitespace() || c.is_control() || self.chars.contains(&c) || self.font.glyph_id(c).0 != 0
+    }
+
+    /// How far the pen moves after `c` at `px` pixels per em.
+    fn advance(&self, c: char, px: f32) -> f32 {
+        use ab_glyph::Font as _;
+        self.font.h_advance_unscaled(self.font.glyph_id(c)) * px / self.units_per_em
+    }
+
+    /// The kerning between `a` and `c` at `px` pixels per em.
+    fn kern(&self, a: char, c: char, px: f32) -> f32 {
+        use ab_glyph::Font as _;
+        self.font.kern_unscaled(self.font.glyph_id(a), self.font.glyph_id(c)) * px / self.units_per_em
+    }
+
+    /// Rasterizes `c` at `px` pixels per em, with the pen at the origin.
+    fn rasterize(&self, c: char, px: f32) -> Raster {
+        use ab_glyph::Font as _;
+        let id = self.font.glyph_id(c);
+        let advance = self.advance(c, px);
+        // ab_glyph scales by the font's height (ascent - descent), not the em.
+        let scale = ab_glyph::PxScale::from(px * self.font.height_unscaled() / self.units_per_em);
+        let glyph = id.with_scale_and_position(scale, ab_glyph::point(0.0, 0.0));
+        let Some(outline) = self.font.outline_glyph(glyph) else {
+            return Raster { xmin: 0.0, ymin: 0.0, width: 0, height: 0, advance, coverage: Vec::new() };
+        };
+        let bounds = outline.px_bounds();
+        let (width, height) = (bounds.width() as usize, bounds.height() as usize);
+        let mut coverage = vec![0u8; width * height];
+        outline.draw(|x, y, v| {
+            if let Some(px) = coverage.get_mut(y as usize * width + x as usize) {
+                *px = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        });
+        // Bounds are y down from the baseline; the glyph's foot is -max.y up.
+        Raster { xmin: bounds.min.x, ymin: -bounds.max.y, width, height, advance, coverage }
     }
 }
 
@@ -330,18 +385,18 @@ impl Fonts {
         if let Some(&g) = self.glyphs.borrow().get(&key) {
             return g;
         }
-        let (m, coverage) = face.font.rasterize(c, px as f32);
+        let m = face.rasterize(c, px as f32);
         let mut atlas = self.atlas.borrow_mut();
-        let rect = atlas.insert(m.width as u16, m.height as u16, &coverage).or_else(|| {
+        let rect = atlas.insert(m.width as u16, m.height as u16, &m.coverage).or_else(|| {
             // Full: start a new atlas; glyphs are rasterized again as drawn.
             atlas.clear();
             self.glyphs.borrow_mut().clear();
-            atlas.insert(m.width as u16, m.height as u16, &coverage)
+            atlas.insert(m.width as u16, m.height as u16, &m.coverage)
         });
         let g = Glyph {
             rect: rect.unwrap_or_default(),
-            offset: vec2(m.xmin as f32, m.ymin as f32),
-            advance: m.advance_width,
+            offset: vec2(m.xmin, m.ymin),
+            advance: m.advance,
         };
         self.glyphs.borrow_mut().insert(key, g);
         g
@@ -430,7 +485,7 @@ impl Fonts {
             return measure_text(run, None, size, scale).width;
         };
         let (px, dpi) = pixel_size(size);
-        run.chars().map(|c| face.font.metrics(c, px as f32).advance_width * scale).sum::<f32>() / dpi
+        run.chars().map(|c| face.advance(c, px as f32) * scale).sum::<f32>() / dpi
     }
 
     /// Draws `text` with its baseline at `y`, each run in its own font,
@@ -450,7 +505,7 @@ impl Fonts {
             let mut last = None;
             for c in run.chars() {
                 let g = self.glyph(face, c, px);
-                let kern = last.and_then(|l| face.font.horizontal_kern(l, c, px as f32)).unwrap_or(0.0);
+                let kern = last.map_or(0.0, |l| face.kern(l, c, px as f32));
                 last = Some(c);
                 if g.rect.w > 0.0 {
                     let (w, h) = (g.rect.w * scale, g.rect.h * scale);
