@@ -3164,7 +3164,10 @@ impl App {
             || self.ruler_drag
             || self.seek_drag.is_some()
             || self.knob_drag.is_some();
-        if !busy_scrolling && get_time() - self.saved_at > 5.0 && (self.dirty_state || self.audio.is_playing()) {
+        // Changes are saved within 5 s; while only the playback position
+        // moves, every 30 s (pausing and quitting save at once).
+        let due = if self.dirty_state { 5.0 } else { 30.0 };
+        if !busy_scrolling && get_time() - self.saved_at > due && (self.dirty_state || self.audio.is_playing()) {
             self.save();
         }
     }
