@@ -1,7 +1,7 @@
 //! Immersive mode: the library and the deck step aside for a floating
 //! player. A portable cassette player holding the playing tape drifts in 3D
-//! over its cover (see `walkman.rs`), with the track, a lyric line, the
-//! progress and three keys below.
+//! over its cover (see `walkman.rs`). The track, a lyric line, the progress
+//! and three keys sit to its right, or below it in a narrow window.
 //! F10 or the FOCUS switch opens it; Esc goes back to the library.
 
 use super::*;
@@ -12,6 +12,10 @@ const TITLE: f32 = 34.0;
 const TITLE_LINE: f32 = 42.0;
 /// Space between the player and the text under it, where its shadow falls.
 const TAPE_GAP: f32 = 40.0;
+/// Space between the player and the text beside it.
+const SIDE_GAP: f32 = 88.0;
+/// Narrowest text column beside the player; below that the text goes under it.
+const MIN_TEXT_W: f32 = 320.0;
 /// Seconds the floating player takes to come in.
 const ENTER_TIME: f64 = 0.9;
 /// Seconds without input before the pointer and the hints go away.
@@ -23,8 +27,17 @@ struct Player {
     /// Center of the 3D player at rest, in window pixels, and its width.
     tape: Vec2,
     tape_w: f32,
-    /// The track title, wrapped to the card.
+    /// The column the track's text and the controls go in.
+    text: Rect,
+    /// Text centered in its column (under the player) or set from its left
+    /// edge (beside it).
+    centered: bool,
+    /// The track title, wrapped to the column, its size and line height.
     title: Vec<String>,
+    title_size: f32,
+    title_line: f32,
+    /// Size of the lyric lines against the stacked layout's.
+    lyric_scale: f32,
     /// Baseline of the line above the title.
     head_y: f32,
     /// Baseline of the artist and album line.
@@ -34,8 +47,8 @@ struct Player {
     progress: Rect,
     /// Previous track, play / pause, next track.
     keys: [Rect; 3],
-    /// Baseline of the format line.
-    signal_y: f32,
+    /// Start of the format line's baseline; its middle when `centered`.
+    signal: Vec2,
     /// The way back to the library, top left.
     exit: Rect,
 }
@@ -104,25 +117,83 @@ impl App {
         let f = &self.fonts;
         let synced = matches!(self.lyrics, Some(Lyrics::Synced(_)));
         let lyric_h = if synced { 64.0 } else { 0.0 };
-        // Under the title: artist and album, lyrics, progress and times,
-        // the keys, the format line.
-        let head = 24.0;
-        let below = 32.0 + lyric_h + 44.0 + 64.0 + 24.0;
+        // Beside the player there is room for larger type.
+        let (big_title, big_line, big_lyrics) = (46.0, 54.0, 1.3);
         let aspect = walkman::ASPECT;
-        // Size the tape for a two-line title so it does not jump between tracks.
+        let head = 24.0;
+        let exit_w = f.width("ESC  LIBRARY", 10.0, true) + 16.0;
+        let exit = Rect::new(SP_L, SP_L, exit_w, 22.0);
+        let wrap = |w: f32, size: f32| match self.current.and_then(|i| self.albums[i].tracks.get(self.track)) {
+            Some(t) => f.wrap(&t.title, size, true, w, 2),
+            None => vec!["NO TAPE IN THE DECK".into()],
+        };
+
+        // Beside the player: the text from the top of the column, the
+        // progress, keys and format line along its foot.
+        let card_w = (sw - 2.0 * SP_L).min(1240.0);
+        let controls = 44.0 + 64.0;
+        let tall = head + 2.0 * big_line + 32.0 + lyric_h * big_lyrics + 16.0 + controls;
+        let tape_w = (card_w * 0.44)
+            .min((sh - 2.0 * SP_L - 2.0 * PAD - TAPE_GAP) / aspect)
+            .min(640.0);
+        // The player sways and is drawn in perspective: give it some room.
+        let sway = 0.08 * tape_w;
+        let text_w = card_w - 2.0 * PAD - sway - tape_w - SIDE_GAP;
+        if text_w >= MIN_TEXT_W && tape_w >= 240.0 {
+            let title = wrap(text_w, big_title);
+            // Room for a two-line title, so the card keeps its size between tracks.
+            let content_h = (tape_w * aspect + TAPE_GAP).max(tall);
+            let card = Rect::new((sw - card_w) / 2.0, ((sh - content_h - 2.0 * PAD) / 2.0).max(SP_S), card_w, content_h + 2.0 * PAD);
+            let top = card.y + PAD;
+            let bottom = top + content_h;
+            let text = Rect::new(card.x + PAD + sway + tape_w + SIDE_GAP, top, text_w, content_h);
+            let x = text.x;
+            let head_y = top + 11.0;
+            let mut y = top + head + title.len() as f32 * big_line + 6.0;
+            let by_y = y + 22.0;
+            y += 40.0;
+            let lyric = synced.then(|| Rect::new(x, y, text_w, lyric_h * big_lyrics));
+            let keys_y = bottom - 30.0;
+            let keys = [
+                Rect::new(x, keys_y - 20.0, 40.0, 40.0),
+                Rect::new(x + 96.0 - 28.0, keys_y - 28.0, 56.0, 56.0),
+                Rect::new(x + 172.0 - 20.0, keys_y - 20.0, 40.0, 40.0),
+            ];
+            return Player {
+                card,
+                tape: vec2(card.x + PAD + sway + tape_w / 2.0, top + (content_h - TAPE_GAP) / 2.0),
+                tape_w,
+                text,
+                centered: false,
+                title,
+                title_size: big_title,
+                title_line: big_line,
+                lyric_scale: big_lyrics,
+                head_y,
+                by_y,
+                lyric,
+                progress: Rect::new(x, bottom - 64.0 - 44.0 + 10.0, text_w, 3.0),
+                keys,
+                signal: vec2(x + 172.0 + 20.0 + SP_L, keys_y + 4.0),
+                exit,
+            };
+        }
+
+        // Under the player, centered: artist and album, lyrics, progress
+        // and times, the keys, the format line.
+        let below = 32.0 + lyric_h + 44.0 + 64.0 + 24.0;
+        // Size the player for a two-line title so it does not jump between tracks.
         let room_h = sh - 2.0 * SP_L - 1.5 * PAD - TAPE_GAP - (head + 2.0 * TITLE_LINE + below);
         let tape_w = (sw * 0.5).min(room_h / aspect).min(620.0).min(sw - 2.0 * SP_L - 2.0 * PAD).max(120.0);
         let card_w = (tape_w + 2.0 * PAD).max(460.0).min(sw - 2.0 * SP_L);
         let inner_w = card_w - 2.0 * PAD;
-        let title = match self.current.and_then(|i| self.albums[i].tracks.get(self.track)) {
-            Some(t) => f.wrap(&t.title, TITLE, true, inner_w, 2),
-            None => vec!["NO TAPE IN THE DECK".into()],
-        };
+        let title = wrap(inner_w, TITLE);
         let tape_h = tape_w * aspect;
         let card_h = PAD + tape_h + TAPE_GAP + head + title.len() as f32 * TITLE_LINE + below + PAD * 0.5;
         let card = Rect::new((sw - card_w) / 2.0, ((sh - card_h) / 2.0).max(SP_S), card_w, card_h);
         let x = card.x + PAD;
         let mut y = card.y + PAD + tape_h + TAPE_GAP;
+        let text = Rect::new(x, y, inner_w, card.bottom() - y);
         let head_y = y + 11.0;
         y += head + title.len() as f32 * TITLE_LINE;
         let by_y = y + 22.0;
@@ -138,19 +209,23 @@ impl App {
             Rect::new(c.x + 76.0 - 20.0, c.y - 20.0, 40.0, 40.0),
         ];
         y += 64.0;
-        let exit_w = f.width("ESC  LIBRARY", 10.0, true) + 16.0;
         Player {
             card,
             tape: vec2(card.center().x, card.y + PAD + tape_h / 2.0),
             tape_w,
+            text,
+            centered: true,
             title,
+            title_size: TITLE,
+            title_line: TITLE_LINE,
+            lyric_scale: 1.0,
             head_y,
             by_y,
             lyric,
             progress,
             keys,
-            signal_y: y + 12.0,
-            exit: Rect::new(SP_L, SP_L, exit_w, 22.0),
+            signal: vec2(card.center().x, y + 12.0),
+            exit,
         }
     }
 
@@ -292,12 +367,12 @@ impl App {
             self.draw_walkman(p.tape, p.tape_w, lift, enter);
         }
 
-        // What is playing, centered under the tape.
-        let cx = p.card.center().x;
-        let inner_w = p.card.w - 2.0 * PAD;
-        let centered = |text: &str, y: f32, size: f32, color: Color, bold: bool| {
-            let text = f.fit(text, size, bold, inner_w);
-            f.draw(&text, cx - f.width(&text, size, bold) / 2.0, y, size, color, bold);
+        // What is playing: under the player, centered, or beside it.
+        let column = p.text;
+        let put = |text: &str, y: f32, size: f32, color: Color, bold: bool| {
+            let text = f.fit(text, size, bold, column.w);
+            let x = if p.centered { column.center().x - f.width(&text, size, bold) / 2.0 } else { column.x };
+            f.draw(&text, x, y, size, color, bold);
         };
         let head = match self.current {
             Some(i) => {
@@ -306,22 +381,24 @@ impl App {
             }
             None => "PRESS SPACE TO PLAY THE TAPE IN FRONT, OR ESC TO CHOOSE ONE".into(),
         };
-        centered(&head, p.head_y, 11.0, DIM, false);
+        put(&head, p.head_y, 11.0, DIM, false);
         for (k, line) in p.title.iter().enumerate() {
-            centered(line, p.head_y + 13.0 + TITLE + k as f32 * TITLE_LINE, TITLE, INK, true);
+            put(line, p.head_y + 13.0 + p.title_size + k as f32 * p.title_line, p.title_size, INK, true);
         }
         if let Some(i) = self.current {
             let a = &self.albums[i];
             let by = [a.artist.as_str(), a.album.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ·  ");
-            centered(&by.to_uppercase(), p.by_y, 14.0, self.accent, false);
+            put(&by.to_uppercase(), p.by_y, 14.0, self.accent, false);
         }
         if let Some(r) = p.lyric {
-            self.draw_immersive_lyric(r);
+            self.draw_immersive_lyric(r, p.centered, p.lyric_scale);
         }
         self.draw_immersive_progress(&p);
         self.draw_immersive_keys(&p);
         let (signal, color) = self.signal();
-        centered(&signal, p.signal_y, 10.0, color, false);
+        let signal = f.fit(&signal, 10.0, false, column.right() - p.signal.x);
+        let x = if p.centered { p.signal.x - f.width(&signal, 10.0, false) / 2.0 } else { p.signal.x };
+        f.draw(&signal, x, p.signal.y, 10.0, color, false);
         if let Some(next) = self.up_next() {
             let text = f.fit(&format!("UP NEXT  {next}"), 11.0, false, sw - 2.0 * SP_L);
             let w = f.width(&text, 11.0, false);
@@ -392,15 +469,17 @@ impl App {
     }
 
     /// The sung line, filling with the accent as it goes, and the next one.
-    fn draw_immersive_lyric(&self, r: Rect) {
+    fn draw_immersive_lyric(&self, r: Rect, centered: bool, scale: f32) {
         let Some(Lyrics::Synced(lines)) = &self.lyrics else { return };
         let f = &self.fonts;
+        let small = 13.0 * scale;
+        let start = |w: f32| if centered { r.center().x - w / 2.0 } else { r.x };
         let pos = self.audio.position().as_secs_f32() + 0.2;
         let focus = self.lyric_focus(lines, pos);
         let Some(line) = lines.get(focus).filter(|l| l.at <= pos) else {
             if let Some(first) = lines.first() {
-                let text = f.fit(&first.words, 13.0, false, r.w);
-                f.draw(&text, r.center().x - f.width(&text, 13.0, false) / 2.0, r.y + 50.0, 13.0, DIM, false);
+                let text = f.fit(&first.words, small, false, r.w);
+                f.draw(&text, start(f.width(&text, small, false)), r.y + 50.0 * scale, small, DIM, false);
             }
             return;
         };
@@ -410,11 +489,11 @@ impl App {
         let dy = (1.0 - settle) * 12.0;
         let alpha = 0.35 + 0.65 * settle;
 
-        let size = 20.0;
+        let size = 20.0 * scale;
         let text = if line.words.is_empty() { ". . ." } else { line.words.as_str() };
         let text = f.fit(text, size, true, r.w);
         let w = f.width(&text, size, true);
-        let (x, base) = (r.center().x - w / 2.0, r.y + 24.0 + dy);
+        let (x, base) = (start(w), r.y + 24.0 * scale + dy);
         f.draw(&text, x, base, size, Color { a: alpha, ..DIM }, true);
         // Same pace as the lyrics on the stage; see `draw_lyrics`.
         let next_at = lines.get(focus + 1).map(|l| l.at).unwrap_or(line.at + 4.0);
@@ -430,9 +509,9 @@ impl App {
             gl.quad_gl.scissor(None);
         }
         if let Some(next) = lines.get(focus + 1).filter(|l| !l.words.is_empty()) {
-            let text = f.fit(&next.words, 13.0, false, r.w);
+            let text = f.fit(&next.words, small, false, r.w);
             let c = Color { a: 0.6 * alpha, ..DIM };
-            f.draw(&text, r.center().x - f.width(&text, 13.0, false) / 2.0, r.y + 50.0 + dy, 13.0, c, false);
+            f.draw(&text, start(f.width(&text, small, false)), r.y + 50.0 * scale + dy, small, c, false);
         }
     }
 
