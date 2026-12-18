@@ -808,6 +808,9 @@ impl QuadGl {
             ctx.draw(0, dc.indices_count as i32, 1);
 
             if dc.capture {
+                // Telemetry draws into a pass of its own, which would end
+                // ours underneath us: end it first.
+                close(ctx, &mut open);
                 telemetry::track_drawcall(&pipeline.pipeline, bindings, dc.indices_count);
             }
 
