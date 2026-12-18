@@ -20,9 +20,10 @@ for the window and 3D, [rodio](https://github.com/RustAudio/rodio) and
 - **A shelf of tapes.** C-60 style cassettes with your cover art behind clear
   plastic, floor reflections, and a light in the color of the playing album.
   Prefer a flat view? Switch to a grid of covers.
-- **Focus mode.** Hide everything but a floating player: the playing tape
-  drifting in 3D over its cover, reels turning, with the track, a lyric line
-  and the controls underneath.
+- **Focus mode.** Hide everything but a floating portable player in 3D,
+  drifting over the cover: its clear door swings open to swap tapes, the keys
+  on top go down, the reels and spindles turn and the volume wheel follows
+  the volume. The track, a lyric line and the controls sit underneath.
 - **A real-feeling deck.** Piano keys (REW, PLAY, FF, EJECT), stereo VU
   meters, a volume ring, an LCD readout, and optional mechanical sound effects.
 - **The back of the tape.** Right-click a cassette to turn it over and read its
@@ -133,9 +134,10 @@ Press `?` in the app to see every shortcut.
 In the grid, all four arrows move through the albums.
 
 In focus mode (`F10`, or **FOCUS** next to the view switches) the arrows work
-the tape in the deck instead: `↑` `↓` change track and `←` `→` seek. The wheel
+the tape in the player instead: `↑` `↓` change track and `←` `→` seek. The wheel
 sets the volume, clicking the tape plays or pauses it, and the pointer and the
 hints fade away when left alone. `Esc` returns to the library.
+`TAPEDECK_VIEW=immersive` starts in it.
 
 ### Mouse
 

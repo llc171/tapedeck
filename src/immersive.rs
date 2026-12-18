@@ -1,6 +1,7 @@
 //! Immersive mode: the library and the deck step aside for a floating
-//! player. The playing tape drifts in 3D over its own cover, its reels
-//! turning, with the track, a lyric line, the progress and three keys below.
+//! player. A portable cassette player holding the playing tape drifts in 3D
+//! over its cover (see `walkman.rs`), with the track, a lyric line, the
+//! progress and three keys below.
 //! F10 or the FOCUS switch opens it; Esc goes back to the library.
 
 use super::*;
@@ -9,9 +10,9 @@ use super::*;
 const PAD: f32 = 40.0;
 const TITLE: f32 = 34.0;
 const TITLE_LINE: f32 = 42.0;
-/// Space between the tape and the text under it, where its shadow falls.
+/// Space between the player and the text under it, where its shadow falls.
 const TAPE_GAP: f32 = 40.0;
-/// Seconds the floating tape takes to come in.
+/// Seconds the floating player takes to come in.
 const ENTER_TIME: f64 = 0.9;
 /// Seconds without input before the pointer and the hints go away.
 const IDLE: f64 = 2.5;
@@ -19,7 +20,7 @@ const IDLE: f64 = 2.5;
 /// Where the floating player's parts go in the current window.
 struct Player {
     card: Rect,
-    /// Center of the tape at rest, in window pixels.
+    /// Center of the 3D player at rest, in window pixels, and its width.
     tape: Vec2,
     tape_w: f32,
     /// The track title, wrapped to the card.
@@ -41,7 +42,7 @@ struct Player {
 
 impl Player {
     fn tape_rect(&self) -> Rect {
-        let h = self.tape_w * TAPE.y / TAPE.x;
+        let h = self.tape_w * walkman::ASPECT;
         Rect::new(self.tape.x - self.tape_w / 2.0, self.tape.y - h / 2.0, self.tape_w, h)
     }
 
@@ -63,6 +64,7 @@ impl App {
         self.immersive = on;
         self.immersive_at = get_time();
         self.immersive_tape = None;
+        self.immersive_prev = None;
         // Whatever was half done in the library is put down.
         self.flipped = None;
         self.card_cursor = None;
@@ -106,7 +108,7 @@ impl App {
         // the keys, the format line.
         let head = 24.0;
         let below = 32.0 + lyric_h + 44.0 + 64.0 + 24.0;
-        let aspect = TAPE.y / TAPE.x;
+        let aspect = walkman::ASPECT;
         // Size the tape for a two-line title so it does not jump between tracks.
         let room_h = sh - 2.0 * SP_L - 1.5 * PAD - TAPE_GAP - (head + 2.0 * TITLE_LINE + below);
         let tape_w = (sw * 0.5).min(room_h / aspect).min(620.0).min(sw - 2.0 * SP_L - 2.0 * PAD).max(120.0);
@@ -160,11 +162,16 @@ impl App {
         let (wx, wy) = mouse_wheel();
         let wheel = if wy != 0.0 { wy } else { wx };
 
-        // A new tape in the deck floats in again.
+        // A new tape in the deck: the player's door opens, the old tape
+        // comes out and the new one goes in.
         let shown = self.current.map(|i| self.tapes[i].id);
         if shown != self.immersive_tape {
+            self.immersive_prev = self.immersive_tape;
             self.immersive_tape = shown;
-            self.immersive_at = get_time();
+            self.immersive_load_at = get_time();
+        }
+        if self.immersive_prev.is_some() && self.swap_done() {
+            self.immersive_prev = None;
         }
         if let Some(i) = self.current {
             self.set_backdrop(i);
@@ -270,19 +277,19 @@ impl App {
         round_rect(p.card, R_PANEL, Color::new(0.02, 0.02, 0.025, 0.55));
         round_rect_lines(p.card, R_PANEL, 1.5, Color::new(1.0, 1.0, 1.0, 0.16));
 
-        if let Some(i) = self.current {
+        {
             let t = now as f32;
             // Bobbing gently, in pixels above its resting height.
             let lift = 6.0 + 6.0 * (t * 0.9).sin();
-            let tape_h = p.tape_w * TAPE.y / TAPE.x;
-            // A soft shadow on the card that tightens as the tape comes down.
+            let h = p.tape_w * walkman::ASPECT;
+            // A soft shadow on the card that tightens as the player comes down.
             let spread = 1.0 - lift / 40.0;
-            let shadow_y = p.tape.y + tape_h / 2.0 + TAPE_GAP * 0.45;
+            let shadow_y = p.tape.y + h / 2.0 + TAPE_GAP * 0.45;
             for (k, a) in [(1.0, 0.10), (0.78, 0.12), (0.56, 0.16)] {
                 let rx = p.tape_w * 0.46 * k * spread;
                 draw_ellipse(p.tape.x, shadow_y, rx, 7.0 * k, 0.0, Color::new(0.0, 0.0, 0.0, a * enter));
             }
-            self.draw_floating_tape(&p, i, lift, enter);
+            self.draw_walkman(p.tape, p.tape_w, lift, enter);
         }
 
         // What is playing, centered under the tape.
@@ -336,49 +343,9 @@ impl App {
         }
     }
 
-    /// The playing tape in 3D, drifting over the card.
-    fn draw_floating_tape(&self, p: &Player, i: usize, lift: f32, enter: f32) {
-        self.paint_reel_window();
-        let (sw, sh) = (screen_width(), screen_height());
-        // The rail's perspective, over the whole window: at depth 0 one
-        // world unit is 100 pixels, centered on the window.
-        let fovy = 2.0 * ((sh / 200.0) / PERSPECTIVE).atan();
-        let proj = Mat4::perspective_rh_gl(fovy, sw / sh, 0.1, 200.0);
-        let view = Mat4::look_at_rh(vec3(0.0, 0.0, PERSPECTIVE), Vec3::ZERO, Vec3::Y);
-        let cam = StageCam {
-            matrix: proj * view,
-            viewport: (0, 0, sw as i32, sh as i32),
-            pass: self.canvas.as_ref().map(|c| c.render_pass.clone()),
-        };
-        set_camera(&cam);
-
-        let t = get_time() as f32;
-        let center = p.tape - vec2(0.0, lift);
-        // It comes up from below, turning to face the viewer as it settles.
-        let rise = (1.0 - enter) * 1.4;
-        let pos = vec3((center.x - sw / 2.0) / 100.0, (sh / 2.0 - center.y) / 100.0 - rise, 0.0);
-        let scale = p.tape_w / (TAPE.x * 100.0);
-        let yaw = 0.24 * (t * 0.42).sin() + (1.0 - enter) * 0.9;
-        let pitch = -0.08 + 0.05 * (t * 0.61 + 1.0).sin();
-        let roll = 0.025 * (t * 0.33 + 2.0).sin();
-        let m = Mat4::from_translation(pos)
-            * Mat4::from_rotation_y(yaw)
-            * Mat4::from_rotation_x(pitch)
-            * Mat4::from_rotation_z(roll)
-            * Mat4::from_scale(Vec3::splat(scale));
-        let fade = 0.25 + 0.75 * enter;
-        let lay = self.layout();
-        for pass in [Pass::Solid, Pass::Edge, Pass::Face] {
-            self.draw_tape(&lay, i, &m, fade, false, pass);
-        }
-        self.draw_reel_window(&m, fade);
-        self.draw_tape(&lay, i, &m, fade, false, Pass::Clear);
-        set_camera(&self.ui_camera());
-    }
-
     /// Paints the inside of the floating tape's window with the reels where
     /// the track has got to.
-    fn paint_reel_window(&self) {
+    pub(crate) fn paint_reel_window(&self) {
         const SCALE: f32 = 2.0;
         let win = gfx::face_window();
         let rt = self
@@ -407,7 +374,7 @@ impl App {
     }
 
     /// Lays the painted window over the tape's printed one.
-    fn draw_reel_window(&self, m: &Mat4, fade: f32) {
+    pub(crate) fn draw_reel_window(&self, m: &Mat4, fade: f32) {
         let Some(rt) = self.reel_window.borrow().clone() else { return };
         let win = gfx::face_window();
         let h = TAPE / 2.0;
