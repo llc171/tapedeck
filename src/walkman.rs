@@ -22,6 +22,8 @@ pub(crate) const ASPECT: f32 = 0.84;
 /// The tape compartment, a little larger than a tape, and the height of its center.
 const WELL: Vec2 = vec2(TAPE.x + 0.14, TAPE.y + 0.14);
 const WELL_Y: f32 = 0.19;
+/// How far above the player's center its door's center is, for its width.
+pub(crate) const DOOR_RISE: f32 = WELL_Y / W;
 /// The door: thickness, width of its frame around the glass, and how far it opens.
 const LID_T: f32 = 0.07;
 const LID_FRAME: f32 = 0.11;
@@ -40,6 +42,8 @@ const WHEEL_R: f32 = 0.34;
 /// one is (see `App::press`): stop / eject, play, rewind, fast forward.
 const KEYS: [(f32, usize); 4] = [(0.05, 3), (0.5, 1), (0.95, 0), (1.4, 2)];
 const JACK_X: f32 = -W / 2.0 + 0.45;
+/// Height of the headphone plug's top over the top of the body.
+const PLUG_TOP: f32 = 0.46;
 
 /// Pixels per unit of the printed front.
 const PPU: f32 = 300.0;
@@ -430,6 +434,17 @@ impl App {
         *self.walkman_face.borrow_mut() = Some(rt);
     }
 
+    /// The body's metal: silver for a grey cover, anodized in the cover's
+    /// hue for a colorful one. It follows the accent, so it turns from one
+    /// to the other as the tapes are swapped.
+    fn walkman_finish(&self) -> Color {
+        let (h, s, _) = macroquad::color::rgb_to_hsl(self.accent);
+        let k = 0.8 * smooth((s - 0.15) / 0.3);
+        let tint = macroquad::color::hsl_to_rgb(h, 0.42, 0.5);
+        let mix = |a: f32, b: f32| a + (b - a) * k;
+        Color::new(mix(SILVER.r, tint.r), mix(SILVER.g, tint.g), mix(SILVER.b, tint.b), 1.0)
+    }
+
     /// The player, floating at `center` (window pixels) `width` pixels wide,
     /// `lift` pixels above it, coming in as `enter` goes from 0 to 1.
     pub(crate) fn draw_walkman(&self, center: Vec2, width: f32, lift: f32, enter: f32) {
@@ -477,14 +492,16 @@ impl App {
         let hinge = vec3(0.0, WELL_Y - WELL.y / 2.0, D / 2.0);
         let lid = body * Mat4::from_translation(hinge) * Mat4::from_rotation_x(LID_OPEN * swap.lid) * Mat4::from_translation(-hinge);
 
+        let finish = self.walkman_finish();
         let mut b = Builder::new(self.accent);
-        let front = self.build_body(&mut b, &body, swap.eject);
+        let front = self.build_body(&mut b, &body, swap.eject, finish);
         build_lid(&mut b, &lid);
+        build_headphones(&mut b, &body, t, sh);
         b.flush(None);
         // The printed front, with a hole for the door.
         b.surface = METAL;
         let opening = rounded(WELL.x, WELL.y, 0.1, vec2(0.0, WELL_Y));
-        b.face(&body, &front, &opening, D / 2.0, 1.0, SILVER, true);
+        b.face(&body, &front, &opening, D / 2.0, 1.0, finish, true);
         b.flush(self.walkman_face.borrow().as_ref().map(|rt| rt.texture.clone()));
 
         // Tapes ride in the door: seated, or slid up and out of it.
@@ -535,10 +552,10 @@ impl App {
     /// The body, its compartment and spindles, the keys, the volume wheel
     /// and the headphone socket. Returns the outline of the flat front,
     /// inside its rounded edge, for the printed face.
-    fn build_body(&self, b: &mut Builder, m: &Mat4, eject: bool) -> Vec<(Vec2, Vec2)> {
+    fn build_body(&self, b: &mut Builder, m: &Mat4, eject: bool, finish: Color) -> Vec<(Vec2, Vec2)> {
         b.surface = METAL;
-        let (back, front) = b.slab(m, W, H, BODY_R, Vec2::ZERO, (-D / 2.0, D / 2.0), FILLET, scaled(SILVER, 0.92));
-        b.cap(m, &back, -D / 2.0, -1.0, scaled(SILVER, 0.8));
+        let (back, front) = b.slab(m, W, H, BODY_R, Vec2::ZERO, (-D / 2.0, D / 2.0), FILLET, scaled(finish, 0.92));
+        b.cap(m, &back, -D / 2.0, -1.0, scaled(finish, 0.8));
 
         // The compartment: dark, darkest at the bottom.
         b.surface = MATTE;
@@ -563,7 +580,7 @@ impl App {
             let (color, surface) = match key {
                 1 => (Color { a: 1.0, ..self.accent }, PLASTIC),
                 3 => (Color::new(0.2, 0.21, 0.23, 1.0), PLASTIC),
-                _ => (SILVER, METAL),
+                _ => (finish, METAL),
             };
             self.build_key(b, m, x, key, up, color, surface);
         }
@@ -637,4 +654,54 @@ fn build_lid(b: &mut Builder, lid: &Mat4) {
     b.face(lid, &front, &opening, D / 2.0, 1.0, GRAPHITE, false);
     b.face(lid, &back, &opening, D / 2.0 - LID_T, -1.0, GRAPHITE, false);
     b.walls(lid, &opening, D / 2.0 - LID_T, D / 2.0, scaled(GRAPHITE, 0.6), GRAPHITE, true);
+}
+
+/// Headphones plugged into the socket on top: the plug, and a cable that
+/// leaves it straight up, bends over and goes out of the top of the window,
+/// where its far end drifts a little. `t` is the time, `sh` the window's height.
+fn build_headphones(b: &mut Builder, body: &Mat4, t: f32, sh: f32) {
+    // The plug, standing out of the socket (local z is up out of the top).
+    let jm = *body * Mat4::from_translation(vec3(JACK_X, H / 2.0, 0.04)) * Mat4::from_rotation_x(-FRAC_PI_2);
+    b.surface = METAL;
+    b.cylinder(&jm, 0.05, -0.02, 0.09, 20, SILVER, false);
+    b.surface = PLASTIC;
+    b.cylinder(&jm, 0.085, 0.09, 0.3, 24, GRAPHITE, false);
+    b.cylinder(&jm, 0.055, 0.3, PLUG_TOP, 20, GRAPHITE, false);
+
+    // The cable, in the window's space: its near end rides the player, its
+    // far end is held above the top of the window.
+    let start = jm.transform_point3(vec3(0.0, 0.0, PLUG_TOP - 0.01));
+    let up = jm.transform_vector3(Vec3::Z);
+    let scale = up.length();
+    let up = up / scale;
+    let z = 1.0;
+    let top = (PERSPECTIVE - z) * (sh / 200.0) / PERSPECTIVE;
+    let end = vec3(start.x - 1.4 + 0.3 * (t * 0.37).sin(), top + 0.9, z);
+    let (p0, p1, p2, p3) = (start, start + up * 2.2, end + vec3(0.9, -2.6, 0.0), end);
+    let at = |u: f32| {
+        let v = 1.0 - u;
+        p0 * v * v * v + p1 * 3.0 * v * v * u + p2 * 3.0 * v * u * u + p3 * u * u * u
+    };
+    let along = |u: f32| (p1 - p0) * 3.0 * (1.0 - u) * (1.0 - u) + (p2 - p1) * 6.0 * (1.0 - u) * u + (p3 - p2) * 3.0 * u * u;
+    const STEPS: usize = 40;
+    const AROUND: usize = 10;
+    let r = 0.032 * scale;
+    let rings: Vec<Vec<(Vec3, Vec3)>> = (0..=STEPS)
+        .map(|k| {
+            let u = k as f32 / STEPS as f32;
+            let (p, d) = (at(u), along(u).normalize_or_zero());
+            let side = d.cross(Vec3::Z).normalize_or_zero();
+            let side = if side == Vec3::ZERO { Vec3::X } else { side };
+            let other = d.cross(side);
+            (0..AROUND)
+                .map(|j| {
+                    let a = j as f32 / AROUND as f32 * TAU;
+                    let n = side * a.cos() + other * a.sin();
+                    (p + n * r, n)
+                })
+                .collect()
+        })
+        .collect();
+    b.surface = PLASTIC;
+    b.band(&Mat4::IDENTITY, &rings, &vec![scaled(GRAPHITE, 0.8); rings.len()], false);
 }
