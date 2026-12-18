@@ -450,11 +450,9 @@ impl App {
         for (text, x, y, size, color, bold) in &labels {
             f.draw(text, *x, *y, *size, *color, *bold);
         }
-        // Leaving the target draws what was queued for it; only then are
-        // its smaller versions made from it.
-        set_default_camera();
-        gfx::filter_tape_texture(&rt.texture);
-        *self.walkman_face.borrow_mut() = Some(rt);
+        // Only a plain copy is kept (it gets its smaller versions there);
+        // the multisampled target goes once the copy is drawn.
+        *self.walkman_face.borrow_mut() = Some(gfx::plain_copy(&rt));
     }
 
     /// The deck key (see `App::press`) of the player's key under `at`, in
