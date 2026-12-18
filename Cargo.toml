@@ -10,9 +10,9 @@ authors = ["LLC171 <privacy@llc171.anonaddy.me>"]
 
 [dependencies]
 dirs = "7.0.0"
-# Text is drawn with fontdue directly; parsing in parallel matters for the
-# CJK font, which has ~45k glyphs.
-fontdue = { version = "0.9.5", features = ["parallel"] }
+# Text is drawn with ab_glyph directly: it reads glyph outlines from the font
+# file only when they are drawn, so the 20 MB CJK font costs about 20 MB.
+ab_glyph = "0.2.33"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 lofty = "0.25.5"
 macroquad = "0.4.16"
