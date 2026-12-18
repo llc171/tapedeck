@@ -92,6 +92,20 @@ fn face_target(scale: f32) -> RenderTarget {
     rt.texture.set_filter(FilterMode::Linear);
     rt
 }
+
+/// Plain texture a tape keeps its face in: faces are painted into one
+/// shared multisampled target and copied here (see `gfx::copy_render_target`).
+fn kept_face_target() -> RenderTarget {
+    let rt = render_target_ex(FACE_W as u32, FACE_H as u32, RenderTargetParams { sample_count: 1, depth: false });
+    rt.texture.set_filter(FilterMode::Linear);
+    rt
+}
+
+/// How many tapes beyond either end of the visible rail keep their faces
+/// painted, ready to scroll into view.
+const FACE_KEEP_MARGIN: f32 = 32.0;
+/// Spare face textures kept for reuse; the rest are freed.
+const FACE_POOL_MAX: usize = 8;
 const REC: Color = Color::new(0.93, 0.27, 0.24, 1.0);
 /// Genre chips under the side list's cover: row pitch, gap and padding.
 const GENRE_ROW: f32 = 20.0;
@@ -597,6 +611,8 @@ struct App {
     albums: Vec<Album>,
     tapes: Vec<Tape>,
     face_pool: Vec<RenderTarget>,
+    /// The multisampled target every tape face is painted into first.
+    face_scratch: Option<RenderTarget>,
     fonts: Fonts,
     audio: Audio,
     covers: Receiver<Cover>,
@@ -836,6 +852,7 @@ impl App {
         let mut app = Self {
             tapes,
             face_pool: Vec::new(),
+            face_scratch: None,
             fonts: Fonts::load(),
             audio: Audio::new(),
             covers,
@@ -1726,16 +1743,18 @@ impl App {
             Some(_) => (self.mix_covers(i), FaceStyle::Mix),
             None => (self.tapes[i].cover.iter().cloned().collect(), FaceStyle::Album),
         };
+        let scratch = self.face_scratch.get_or_insert_with(|| face_target(1.0)).clone();
         let tape = &mut self.tapes[i];
-        let target = tape.face.get_or_insert_with(|| self.face_pool.pop().unwrap_or_else(|| face_target(1.0)));
+        let target = tape.face.get_or_insert_with(|| self.face_pool.pop().unwrap_or_else(kept_face_target));
         let album = &self.albums[i];
         let stripe = accent_color(tape.average);
-        gfx::render_face(target, &self.fonts, &covers, tape.shell, stripe, &album.album, &album.artist, &album.year, style);
+        gfx::render_face(&scratch, &self.fonts, &covers, tape.shell, stripe, &album.album, &album.artist, &album.year, style);
+        gfx::copy_render_target(&scratch, target);
         tape.dirty = false;
     }
 
     fn has_dirty_kept_face(&self) -> bool {
-        let keep = (VISIBLE.0 - 96.0)..=(VISIBLE.1 + 96.0);
+        let keep = (VISIBLE.0 - FACE_KEEP_MARGIN)..=(VISIBLE.1 + FACE_KEEP_MARGIN);
         let all_loaded = self.covers_done.load(Ordering::Acquire) >= self.cover_jobs;
         self.tapes.iter().enumerate().any(|(i, t)| {
             t.dirty
@@ -1745,7 +1764,7 @@ impl App {
     }
 
     fn render_faces(&mut self) {
-        let keep = (VISIBLE.0 - 96.0)..=(VISIBLE.1 + 96.0);
+        let keep = (VISIBLE.0 - FACE_KEEP_MARGIN)..=(VISIBLE.1 + FACE_KEEP_MARGIN);
         // The immersive player shows the playing tape, and the one it is
         // taking out, wherever the rail is.
         let shown = if self.immersive { [self.current, self.immersive_prev.and_then(|id| self.index_of(id))] } else { [None, None] };
@@ -1760,6 +1779,7 @@ impl App {
                 tape.dirty = true;
             }
         }
+        self.face_pool.truncate(FACE_POOL_MAX);
         let scrolling = (self.target - self.scroll).abs() > 0.02;
         let mut rendered = 0;
         for i in self.visible() {
@@ -5639,8 +5659,11 @@ async fn main() {
     let mut frames = 0u32;
 
     // Debug aid: TAPEDECK_PROFILE=1 prints the average time per frame spent
-    // in each stage (CPU side, including the GL calls made there) every 240 frames.
-    let profile = std::env::var("TAPEDECK_PROFILE").is_ok();
+    // in each stage (CPU side, including the GL calls made there) every 240
+    // frames, or every N frames with TAPEDECK_PROFILE=N.
+    let profile_env = std::env::var("TAPEDECK_PROFILE").ok();
+    let profile = profile_env.is_some();
+    let every = profile_env.and_then(|v| v.parse::<u32>().ok()).filter(|&n| n > 1).unwrap_or(240);
     let mut spent = [0.0f64; 8];
     let mut slept = 0.0f32;
     loop {
@@ -5693,9 +5716,9 @@ async fn main() {
         lap(6);
 
         frames += 1;
-        if profile && frames % 240 == 0 {
+        if profile && frames % every == 0 {
             let names = ["input", "tick", "faces", "frame", "stage", "side", "present", "swap"];
-            let line: Vec<String> = names.iter().zip(spent).map(|(n, t)| format!("{n} {:.2}ms", t * 1000.0 / 240.0)).collect();
+            let line: Vec<String> = names.iter().zip(spent).map(|(n, t)| format!("{n} {:.2}ms", t * 1000.0 / every as f64)).collect();
             eprintln!("[profile] {}  ({:.0} fps)", line.join("  "), get_fps());
             spent = [0.0; 8];
         }

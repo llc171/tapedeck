@@ -11,6 +11,55 @@ pub const INK: Color = Color::new(0.957, 0.957, 0.941, 1.0);
 pub const LINE: Color = Color::new(1.0, 1.0, 1.0, 0.82);
 pub const DIM: Color = Color::new(1.0, 1.0, 1.0, 0.58);
 
+const COPY_VERTEX: &str = r#"#version 100
+attribute vec3 position;
+attribute vec2 texcoord;
+varying lowp vec2 uv;
+uniform mat4 Model;
+uniform mat4 Projection;
+void main() {
+    gl_Position = Projection * Model * vec4(position, 1.0);
+    uv = texcoord;
+}"#;
+
+const COPY_FRAGMENT: &str = r#"#version 100
+varying lowp vec2 uv;
+uniform sampler2D Texture;
+void main() {
+    gl_FragColor = texture2D(Texture, uv);
+}"#;
+
+thread_local! {
+    /// Writes a texture's pixels as they are, alpha included: no blending.
+    static COPY: Option<Material> = load_material(
+        ShaderSource::Glsl { vertex: COPY_VERTEX, fragment: COPY_FRAGMENT },
+        MaterialParams::default(),
+    )
+    .map_err(|e| eprintln!("[tapedeck] copy shader: {e}"))
+    .ok();
+}
+
+/// Copies what was painted into `from` (a render target, so stored upside
+/// down) into `to`, pixel for pixel, and gives `to` its mipmaps. Painting
+/// once into a shared multisampled target and keeping only a plain copy
+/// spares each kept texture its own multisample buffer.
+pub fn copy_render_target(from: &RenderTarget, to: &RenderTarget) {
+    let (w, h) = (to.texture.width(), to.texture.height());
+    let mut cam = Camera2D::from_display_rect(Rect::new(0.0, 0.0, w, h));
+    cam.render_target = Some(to.clone());
+    set_camera(&cam);
+    COPY.with(|m| {
+        if let Some(m) = m {
+            gl_use_material(m);
+        }
+    });
+    let params = DrawTextureParams { dest_size: Some(vec2(w, h)), flip_y: true, ..Default::default() };
+    draw_texture_ex(&from.texture, 0.0, 0.0, WHITE, params);
+    gl_use_default_material();
+    set_default_camera();
+    filter_tape_texture(&to.texture);
+}
+
 pub fn filter_tape_texture(texture: &Texture2D) {
     let id = texture.raw_miniquad_id();
     let gl = unsafe { get_internal_gl() };
