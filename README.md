@@ -138,8 +138,9 @@ In the grid, all four arrows move through the albums.
 
 In focus mode (`F10`, or **FOCUS** next to the view switches) the arrows work
 the tape in the player instead: `↑` `↓` change track and `←` `→` seek. The wheel
-sets the volume, clicking the tape plays or pauses it, and the pointer and the
-way out fade away when left alone. `Esc` returns to the library.
+sets the volume. Drag the player to turn it in your hand (it swings back when
+let go), click it to play or pause, or click the keys on its top. The pointer
+and the way out fade away when left alone. `Esc` returns to the library.
 `TAPEDECK_VIEW=immersive` starts in it.
 
 ### Mouse

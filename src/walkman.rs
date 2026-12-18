@@ -434,6 +434,39 @@ impl App {
         *self.walkman_face.borrow_mut() = Some(rt);
     }
 
+    /// The deck key (see `App::press`) of the player's key under `at`, in
+    /// window pixels, as the player was last drawn. A key counts from the
+    /// back of its top to the foot of its front.
+    pub(crate) fn walkman_key_at(&self, at: Vec2) -> Option<usize> {
+        let (body, camera) = self.walkman_seen.get()?;
+        let (sw, sh) = (screen_width(), screen_height());
+        let screen = |p: Vec3| {
+            let c = camera * body.transform_point3(p).extend(1.0);
+            let n = c.truncate() / c.w.max(1e-4);
+            vec2((n.x + 1.0) / 2.0 * sw, (1.0 - n.y) / 2.0 * sh)
+        };
+        let (half, back, front) = (0.2, 0.04 - 0.23, 0.04 + 0.23);
+        let (top, foot) = (H / 2.0 + 0.12, H / 2.0 - 0.03);
+        KEYS.iter()
+            .find(|(x, _)| {
+                let quad = [
+                    screen(vec3(x - half, top, back)),
+                    screen(vec3(x + half, top, back)),
+                    screen(vec3(x + half, foot, front)),
+                    screen(vec3(x - half, foot, front)),
+                ];
+                // Inside when on the same side of every edge.
+                let sides = (0..4).map(|k| (quad[(k + 1) % 4] - quad[k]).perp_dot(at - quad[k]));
+                let (mut pos, mut neg) = (false, false);
+                for s in sides {
+                    pos |= s > 0.0;
+                    neg |= s < 0.0;
+                }
+                !(pos && neg)
+            })
+            .map(|&(_, key)| key)
+    }
+
     /// The body's metal: silver for a grey cover, anodized in the cover's
     /// hue for a colorful one. It follows the accent, so it turns from one
     /// to the other as the tapes are swapped.
@@ -478,15 +511,18 @@ impl App {
         // side; turn it to face the camera so it keeps its shape.
         let face_x = (-pos.x / PERSPECTIVE).atan();
         let face_y = (pos.y / PERSPECTIVE).atan();
-        let yaw = face_x + 0.2 * sway + (1.0 - enter) * 0.9;
+        // On top of that, however far it has been turned by hand.
+        let spin = self.walkman_spin;
+        let yaw = face_x + 0.2 * sway + (1.0 - enter) * 0.9 + spin.x;
         // Tipped towards the viewer, so the keys on top show.
-        let pitch = face_y + 0.3 + 0.04 * (t * 0.61 + 1.0).sin();
+        let pitch = face_y + 0.3 + 0.04 * (t * 0.61 + 1.0).sin() + spin.y;
         let roll = 0.02 * (t * 0.33 + 2.0).sin();
         let body = Mat4::from_translation(pos)
             * Mat4::from_rotation_y(yaw)
             * Mat4::from_rotation_x(pitch)
             * Mat4::from_rotation_z(roll)
             * Mat4::from_scale(Vec3::splat(width / (W * 100.0)));
+        self.walkman_seen.set(Some((body, proj * view)));
         let swap = self.swap();
         // The door hinges along the bottom edge of the compartment.
         let hinge = vec3(0.0, WELL_Y - WELL.y / 2.0, D / 2.0);

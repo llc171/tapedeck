@@ -768,6 +768,16 @@ struct App {
     /// to come in for them.
     immersive_text: (Option<usize>, usize),
     immersive_text_at: f64,
+    /// How far the immersive player has been turned by hand (yaw, pitch),
+    /// and how fast it is turning as it swings back.
+    walkman_spin: Vec2,
+    walkman_spin_vel: Vec2,
+    /// A press on the immersive player: where it began, where the pointer
+    /// was last, and whether it has moved enough to be a drag.
+    walkman_drag: Option<(Vec2, Vec2, bool)>,
+    /// The immersive player's placement and the camera as last drawn, to
+    /// find its keys under the pointer.
+    walkman_seen: std::cell::Cell<Option<(Mat4, Mat4)>>,
     /// The printed front of the immersive player, painted once.
     walkman_face: std::cell::RefCell<Option<RenderTarget>>,
     /// The mouse pointer is hidden while the immersive player sits idle.
@@ -938,6 +948,10 @@ impl App {
             immersive_prev: None,
             immersive_text: (None, 0),
             immersive_text_at: 0.0,
+            walkman_spin: Vec2::ZERO,
+            walkman_spin_vel: Vec2::ZERO,
+            walkman_drag: None,
+            walkman_seen: Default::default(),
             walkman_face: Default::default(),
             pointer_hidden: false,
             reel_window: Default::default(),
@@ -2524,6 +2538,7 @@ impl App {
             || self.settling
             || recent(self.lyric_change.1, 0.6)
             || (self.immersive && recent(self.immersive_text_at.max(self.immersive_load_at), 1.6))
+            || (self.immersive && (self.walkman_drag.is_some() || self.walkman_spin.length() + self.walkman_spin_vel.length() > 0.002))
             || recent(self.volume_at, 1.5)
             || recent(self.backdrop.2, 1.3)
             || self.toast.as_ref().is_some_and(|(_, at)| recent(*at, 2.7))
