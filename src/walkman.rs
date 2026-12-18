@@ -288,7 +288,10 @@ impl Builder {
     /// Clear plastic over `outline` at depth `z`: almost invisible face on,
     /// it mirrors the light more at grazing angles and where it catches the
     /// soft box.
-    fn glass(&mut self, m: &Mat4, outline: &[(Vec2, Vec2)], z: f32) {
+    ///
+    /// `sweep`, -1..1, follows the player's sway: a band of light slides
+    /// across the glass with it, as a window's reflection would.
+    fn glass(&mut self, m: &Mat4, outline: &[(Vec2, Vec2)], z: f32, sweep: f32) {
         let center = outline.iter().map(|(p, _)| *p).sum::<Vec2>() / outline.len() as f32;
         let middle: Vec<(Vec2, Vec2)> = outline.iter().map(|&(p, n)| (center + (p - center) * 0.02, n)).collect();
         let count = outline.len() as u16;
@@ -296,13 +299,14 @@ impl Builder {
         let first = self.v.len() as u16;
         let n = m.transform_vector3(Vec3::Z).normalize_or_zero();
         for k in 0..=FACE_STEPS {
-            for (p, _) in lerp_outline(outline, &middle, k as f32 / FACE_STEPS as f32) {
-                let p = m.transform_point3(p.extend(z));
+            for (local, _) in lerp_outline(outline, &middle, k as f32 / FACE_STEPS as f32) {
+                let band = (-((local.x + 0.45 * (local.y - WELL_Y) - 1.3 * sweep) / 0.22).powi(2)).exp();
+                let p = m.transform_point3(local.extend(z));
                 let v = (EYE - p).normalize_or_zero();
                 let facing = n.dot(v);
                 let r = n * 2.0 * facing - v;
                 let fresnel = (1.0 - facing.clamp(0.0, 1.0)).powi(5);
-                let a = (0.035 + 0.1 * (environment(r) - 0.5).max(0.0) + 0.55 * fresnel).clamp(0.0, 0.6);
+                let a = (0.035 + 0.1 * (environment(r) - 0.5).max(0.0) + 0.55 * fresnel + 0.09 * band).clamp(0.0, 0.6);
                 self.v.push(Vertex { position: p, uv: Vec2::ZERO, color: [235, 240, 245, (a * 255.0) as u8], normal: Vec4::ZERO });
             }
         }
@@ -447,6 +451,10 @@ impl App {
         set_camera(&cam);
 
         let t = get_time() as f32;
+        // A touch bigger on the beat.
+        let beat = if self.audio.is_playing() { self.beat } else { 0.0 };
+        let width = width * (1.0 + 0.012 * beat);
+        let sway = (t * 0.42).sin();
         let c = center - vec2(0.0, lift);
         // It comes up from below, turning to face the viewer as it settles.
         let rise = (1.0 - enter) * 1.6;
@@ -455,7 +463,7 @@ impl App {
         // side; turn it to face the camera so it keeps its shape.
         let face_x = (-pos.x / PERSPECTIVE).atan();
         let face_y = (pos.y / PERSPECTIVE).atan();
-        let yaw = face_x + 0.2 * (t * 0.42).sin() + (1.0 - enter) * 0.9;
+        let yaw = face_x + 0.2 * sway + (1.0 - enter) * 0.9;
         // Tipped towards the viewer, so the keys on top show.
         let pitch = face_y + 0.3 + 0.04 * (t * 0.61 + 1.0).sin();
         let roll = 0.02 * (t * 0.33 + 2.0).sin();
@@ -506,7 +514,7 @@ impl App {
         // Last, what light passes through or comes out of: the door's glass
         // and the play light.
         let glass = rounded(WELL.x - 2.0 * LID_FRAME, WELL.y - 2.0 * LID_FRAME, 0.05, vec2(0.0, WELL_Y));
-        b.glass(&lid, &glass, D / 2.0 - 0.012);
+        b.glass(&lid, &glass, D / 2.0 - 0.012, sway);
         let playing = self.audio.is_playing();
         let light = if playing { 0.45 + 0.55 * self.level } else { 0.18 };
         let led = Color::new(self.accent.r * light, self.accent.g * light, self.accent.b * light, 1.0);

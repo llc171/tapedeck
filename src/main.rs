@@ -739,6 +739,10 @@ struct App {
     /// Both sides of the side list's cover, painted while it turns.
     sleeve_faces: std::cell::RefCell<Option<(Vec2, RenderTarget, RenderTarget)>>,
     level: f32,
+    /// The level's slow average, and a pulse that jumps when the level rises
+    /// above it (a beat, more or less) and dies away.
+    level_slow: f32,
+    beat: f32,
     /// Multisampled canvas the whole frame is drawn into, then copied to the
     /// window: smooth edges without relying on the window's own MSAA.
     canvas: Option<RenderTarget>,
@@ -760,6 +764,10 @@ struct App {
     /// tape it replaced, still on its way out.
     immersive_load_at: f64,
     immersive_prev: Option<usize>,
+    /// The tape id and track the immersive text shows, and when it began
+    /// to come in for them.
+    immersive_text: (Option<usize>, usize),
+    immersive_text_at: f64,
     /// The printed front of the immersive player, painted once.
     walkman_face: std::cell::RefCell<Option<RenderTarget>>,
     /// The mouse pointer is hidden while the immersive player sits idle.
@@ -909,6 +917,8 @@ impl App {
             deck_cache: Default::default(),
             sleeve_faces: Default::default(),
             level: 0.0,
+            level_slow: 0.0,
+            beat: 0.0,
             canvas: None,
             edge: edge_texture(),
             present: load_material(
@@ -926,6 +936,8 @@ impl App {
             immersive_tape: None,
             immersive_load_at: 0.0,
             immersive_prev: None,
+            immersive_text: (None, 0),
+            immersive_text_at: 0.0,
             walkman_face: Default::default(),
             pointer_hidden: false,
             reel_window: Default::default(),
@@ -2510,7 +2522,8 @@ impl App {
         let recent = |at: f64, span: f64| now - at < span;
         let busy = recent(self.active_at, 3.0)
             || self.settling
-            || recent(self.lyric_change.1, 0.5)
+            || recent(self.lyric_change.1, 0.6)
+            || (self.immersive && recent(self.immersive_text_at.max(self.immersive_load_at), 1.6))
             || recent(self.volume_at, 1.5)
             || recent(self.backdrop.2, 1.3)
             || self.toast.as_ref().is_some_and(|(_, at)| recent(*at, 2.7))
@@ -2988,6 +3001,9 @@ impl App {
         let (left, right) = self.audio.levels();
         let level = ((left + right) * 2.0).min(1.0);
         self.level += (level - self.level) * (1.0 - (-dt * 20.0).exp());
+        self.level_slow += (self.level - self.level_slow) * (1.0 - (-dt * 1.5).exp());
+        let onset = ((self.level - self.level_slow * 1.15) * 3.0).clamp(0.0, 1.0);
+        self.beat = onset.max(self.beat * (-dt * 6.0).exp());
         // VU ballistics: quick to rise, slower to fall, like a real needle.
         let needle = |amp: f32| {
             let db = 20.0 * (amp * 3.0).max(1e-4).log10();
@@ -3680,7 +3696,12 @@ impl App {
     /// A soft disc of the accent color, `glow` strong at `c` and fading to
     /// nothing at `radius`.
     fn radial_glow(&self, c: Vec2, radius: f32, glow: f32) {
-        let lit = |a: f32| [(self.accent.r * 255.0) as u8, (self.accent.g * 255.0) as u8, (self.accent.b * 255.0) as u8, (a * 255.0) as u8];
+        self.radial_glow_in(c, radius, glow, self.accent);
+    }
+
+    /// `radial_glow` in another color.
+    fn radial_glow_in(&self, c: Vec2, radius: f32, glow: f32, color: Color) {
+        let lit = |a: f32| [(color.r * 255.0) as u8, (color.g * 255.0) as u8, (color.b * 255.0) as u8, (a * 255.0) as u8];
         let v = |p: Vec2, color: [u8; 4]| Vertex { position: p.extend(0.0), uv: Vec2::ZERO, color, normal: Vec4::ZERO };
         // Rings of falling brightness approximate a smooth falloff.
         const STEPS: usize = 48;
