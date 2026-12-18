@@ -23,7 +23,8 @@ for the window and 3D, [rodio](https://github.com/RustAudio/rodio) and
 - **Focus mode.** Hide everything but a floating portable player in 3D,
   drifting over the cover: its clear door swings open to swap tapes, the keys
   on top go down, the reels and spindles turn and the volume wheel follows
-  the volume. The track, a lyric line and the controls sit underneath.
+  the volume. The track, a lyric line and the controls sit beside it, or
+  under it in a narrow window.
 - **A real-feeling deck.** Piano keys (REW, PLAY, FF, EJECT), stereo VU
   meters, a volume ring, an LCD readout, and optional mechanical sound effects.
 - **The back of the tape.** Right-click a cassette to turn it over and read its

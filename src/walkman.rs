@@ -352,9 +352,13 @@ impl App {
         // It comes up from below, turning to face the viewer as it settles.
         let rise = (1.0 - enter) * 1.6;
         let pos = vec3((c.x - sw / 2.0) / 100.0, (sh / 2.0 - c.y) / 100.0 - rise, 0.0);
-        let yaw = 0.2 * (t * 0.42).sin() + (1.0 - enter) * 0.9;
+        // Away from the middle of the window the camera sees it from the
+        // side; turn it to face the camera so it keeps its shape.
+        let face_x = (-pos.x / PERSPECTIVE).atan();
+        let face_y = (pos.y / PERSPECTIVE).atan();
+        let yaw = face_x + 0.2 * (t * 0.42).sin() + (1.0 - enter) * 0.9;
         // Tipped towards the viewer, so the keys on top show.
-        let pitch = 0.3 + 0.04 * (t * 0.61 + 1.0).sin();
+        let pitch = face_y + 0.3 + 0.04 * (t * 0.61 + 1.0).sin();
         let roll = 0.02 * (t * 0.33 + 2.0).sin();
         let body = Mat4::from_translation(pos)
             * Mat4::from_rotation_y(yaw)
