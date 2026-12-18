@@ -567,6 +567,13 @@ impl App {
     /// the track has got to.
     pub(crate) fn paint_reel_window(&self) {
         const SCALE: f32 = 2.0;
+        // Painted again only when the reels have moved or the window size
+        // changed (which drops the target).
+        let at = [self.progress().to_bits(), self.reels.0.to_bits(), self.reels.1.to_bits()];
+        if self.reel_window.borrow().is_some() && self.reel_window_at.get() == Some(at) {
+            return;
+        }
+        self.reel_window_at.set(Some(at));
         let win = gfx::face_window();
         let rt = self
             .reel_window

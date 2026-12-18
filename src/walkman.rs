@@ -54,6 +54,19 @@ const FILLET_SEG: usize = 4;
 /// Steps of the flat faces between their outlines, so the shading can vary across them.
 const FACE_STEPS: usize = 6;
 
+/// How finely the builder's rounded shapes are cut: steps around each
+/// corner, around a rounded edge, and across a flat face.
+#[derive(Clone, Copy)]
+struct Detail {
+    corner: usize,
+    fillet: usize,
+    steps: usize,
+}
+
+const FULL: Detail = Detail { corner: 10, fillet: FILLET_SEG, steps: FACE_STEPS };
+/// For small parts, where finer steps would not show: the keys.
+const SMALL: Detail = Detail { corner: 3, fillet: 2, steps: 2 };
+
 /// Base colors. The metal is lit by what it reflects (see `environment`).
 const SILVER: Color = Color::new(0.82, 0.83, 0.85, 1.0);
 const GRAPHITE: Color = Color::new(0.1, 0.105, 0.115, 1.0);
@@ -96,14 +109,19 @@ fn smooth(x: f32) -> f32 {
 /// with their outward normals. Every outline has the same number of points,
 /// so any two can be joined into a band.
 fn rounded(w: f32, h: f32, r: f32, at: Vec2) -> Vec<(Vec2, Vec2)> {
-    const SEG: usize = 10;
+    rounded_n(w, h, r, at, 10)
+}
+
+/// `rounded` with `seg` steps around each corner.
+fn rounded_n(w: f32, h: f32, r: f32, at: Vec2, seg: usize) -> Vec<(Vec2, Vec2)> {
+    let seg = seg.max(1);
     let r = r.min(w / 2.0).min(h / 2.0).max(0.0005);
     let (x, y) = (w / 2.0 - r, h / 2.0 - r);
     let corners = [(vec2(x, y), 0.0), (vec2(-x, y), FRAC_PI_2), (vec2(-x, -y), PI), (vec2(x, -y), 1.5 * PI)];
-    let mut out = Vec::with_capacity(4 * (SEG + 1));
+    let mut out = Vec::with_capacity(4 * (seg + 1));
     for (c, start) in corners {
-        for k in 0..=SEG {
-            let a = start + FRAC_PI_2 * k as f32 / SEG as f32;
+        for k in 0..=seg {
+            let a = start + FRAC_PI_2 * k as f32 / seg as f32;
             let n = vec2(a.cos(), a.sin());
             out.push((at + c + n * r, n));
         }
@@ -149,9 +167,10 @@ fn lerp_outline(a: &[(Vec2, Vec2)], b: &[(Vec2, Vec2)], t: f32) -> Vec<(Vec2, Ve
 }
 
 /// What one draw call can take (macroquad clamps a mesh beyond its batch
-/// size), with room left for the small shapes added without a check.
+/// size, set in `window_conf`), with room left for the small shapes added
+/// without a check.
 const BATCH_VERTICES: usize = 9000;
-const BATCH_INDICES: usize = 4400;
+const BATCH_INDICES: usize = 28_000;
 
 /// Collects shaded triangles to draw as one mesh, drawing what it has
 /// whenever the next shape would not fit in one draw call.
@@ -160,11 +179,12 @@ struct Builder {
     i: Vec<u16>,
     surface: Surface,
     accent: Color,
+    detail: Detail,
 }
 
 impl Builder {
     fn new(accent: Color) -> Self {
-        Self { v: Vec::new(), i: Vec::new(), surface: MATTE, accent }
+        Self { v: Vec::new(), i: Vec::new(), surface: MATTE, accent, detail: FULL }
     }
 
     fn vert(&mut self, m: &Mat4, p: Vec3, n: Vec3, c: Color, uv: Vec2) -> u16 {
@@ -217,21 +237,23 @@ impl Builder {
     /// front and back edges rounded by `fillet`. Returns the outlines where
     /// the rounding meets the flat back and front, which are left open.
     fn slab(&mut self, m: &Mat4, w: f32, h: f32, r: f32, at: Vec2, z: (f32, f32), fillet: f32, c: Color) -> (Vec<(Vec2, Vec2)>, Vec<(Vec2, Vec2)>) {
+        let detail = self.detail;
         let ring = |theta: f32, front: bool| {
             let inset = fillet * (1.0 - theta.cos());
             let depth = if front { z.1 - fillet + fillet * theta.sin() } else { z.0 + fillet - fillet * theta.sin() };
             let nz = if front { theta.sin() } else { -theta.sin() };
-            rounded(w - 2.0 * inset, h - 2.0 * inset, r - inset, at)
+            rounded_n(w - 2.0 * inset, h - 2.0 * inset, r - inset, at, detail.corner)
                 .into_iter()
                 .map(|(p, n)| (p.extend(depth), (n * theta.cos()).extend(nz)))
                 .collect::<Vec<_>>()
         };
         let mut rings = Vec::new();
-        for k in (0..=FILLET_SEG).rev() {
-            rings.push(ring(FRAC_PI_2 * k as f32 / FILLET_SEG as f32, false));
+        let n = detail.fillet.max(1);
+        for k in (0..=n).rev() {
+            rings.push(ring(FRAC_PI_2 * k as f32 / n as f32, false));
         }
-        for k in 0..=FILLET_SEG {
-            rings.push(ring(FRAC_PI_2 * k as f32 / FILLET_SEG as f32, true));
+        for k in 0..=n {
+            rings.push(ring(FRAC_PI_2 * k as f32 / n as f32, true));
         }
         self.band(m, &rings, &vec![c; rings.len()], false);
         let flat = |front: bool| ring(FRAC_PI_2, front).into_iter().map(|(p, _)| (p.truncate(), Vec2::ZERO)).collect();
@@ -241,8 +263,9 @@ impl Builder {
     /// A flat face at depth `z`, facing `nz` (±1), between two outlines,
     /// in steps so that its shading can change across it.
     fn face(&mut self, m: &Mat4, outer: &[(Vec2, Vec2)], inner: &[(Vec2, Vec2)], z: f32, nz: f32, c: Color, uv: bool) {
-        let rings: Vec<Vec<(Vec3, Vec3)>> = (0..=FACE_STEPS)
-            .map(|k| lerp_outline(outer, inner, k as f32 / FACE_STEPS as f32).into_iter().map(|(p, _)| (p.extend(z), vec3(0.0, 0.0, nz))).collect())
+        let steps = self.detail.steps.max(1);
+        let rings: Vec<Vec<(Vec3, Vec3)>> = (0..=steps)
+            .map(|k| lerp_outline(outer, inner, k as f32 / steps as f32).into_iter().map(|(p, _)| (p.extend(z), vec3(0.0, 0.0, nz))).collect())
             .collect();
         self.band(m, &rings, &vec![c; rings.len()], uv);
     }
@@ -624,7 +647,7 @@ impl App {
         // The volume wheel stands out of the right side; a notch shows its turn.
         b.surface = PLASTIC;
         let wm = *m * Mat4::from_translation(vec3(WHEEL.x, WHEEL.y, -0.15)) * Mat4::from_rotation_z(-self.volume * 1.5 * PI);
-        b.cylinder(&wm, WHEEL_R, 0.0, 0.3, 40, GRAPHITE, true);
+        b.cylinder(&wm, WHEEL_R, 0.0, 0.3, 28, GRAPHITE, true);
         let notch = |r: f32, s: f32| vec3(r, s * 0.018, 0.302);
         let a = b.vert(&wm, notch(0.14, -1.0), Vec3::Z, SILVER, Vec2::ZERO);
         let bb = b.vert(&wm, notch(WHEEL_R - 0.03, -1.0), Vec3::Z, SILVER, Vec2::ZERO);
@@ -635,9 +658,9 @@ impl App {
         // Headphone socket on top: a metal collar around a dark hole.
         let jm = *m * Mat4::from_translation(vec3(JACK_X, H / 2.0, 0.04)) * Mat4::from_rotation_x(-FRAC_PI_2);
         b.surface = METAL;
-        b.cylinder(&jm, 0.12, -0.02, 0.025, 24, SILVER, false);
+        b.cylinder(&jm, 0.12, -0.02, 0.025, 16, SILVER, false);
         b.surface = MATTE;
-        b.cylinder(&jm, 0.065, -0.02, 0.028, 24, PIT, false);
+        b.cylinder(&jm, 0.065, -0.02, 0.028, 16, PIT, false);
         front
     }
 
@@ -650,8 +673,10 @@ impl App {
         let km = *m * Mat4::from_translation(vec3(x, H / 2.0 - 0.03, 0.04)) * Mat4::from_rotation_x(-FRAC_PI_2);
         let top = up + 0.03;
         b.surface = surface;
+        b.detail = SMALL;
         let (_, cap) = b.slab(&km, 0.36, 0.42, 0.05, Vec2::ZERO, (0.0, top), 0.035, color);
         b.cap(&km, &cap, top, 1.0, color);
+        b.detail = FULL;
         // The symbol, printed dark on the cap.
         b.surface = MATTE;
         let ink = Color::new(0.06, 0.06, 0.07, 1.0);

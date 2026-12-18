@@ -329,12 +329,12 @@ fn corner_mask(corner: Vec2, center: Vec2, rad: f32, start: f32, color: Color) {
     }
 }
 
-fn window_conf() -> Conf {
+fn window_conf() -> macroquad::conf::Conf {
     // Runs before the window opens: start on the fonts now, so parsing them
     // overlaps opening the window and scanning the library.
     gfx::preload_fonts();
     let fullscreen = load_saved().fullscreen;
-    Conf {
+    let window = Conf {
         fullscreen,
         window_title: "Tapedeck".into(),
         window_width: 1320,
@@ -345,6 +345,16 @@ fn window_conf() -> Conf {
         // window to its launcher and icon.
         platform: macroquad::miniquad::conf::Platform { linux_wm_class: "tapedeck", ..Default::default() },
         ..Default::default()
+    };
+    macroquad::conf::Conf {
+        miniquad_conf: window,
+        update_on: None,
+        default_filter_mode: FilterMode::Linear,
+        // Room for a whole 3D model's indices in one draw call (the focus
+        // mode player); vertices keep macroquad's default, as every draw
+        // call slot reserves its full size.
+        draw_call_vertex_capacity: 10_000,
+        draw_call_index_capacity: 30_000,
     }
 }
 
@@ -800,6 +810,8 @@ struct App {
     pointer_hidden: bool,
     /// The floating tape's window, repainted every frame with the reels turning.
     reel_window: std::cell::RefCell<Option<RenderTarget>>,
+    /// What the reel window was last painted with: progress and reel turns.
+    reel_window_at: std::cell::Cell<Option<[u32; 3]>>,
 }
 
 impl App {
@@ -972,6 +984,7 @@ impl App {
             walkman_face: Default::default(),
             pointer_hidden: false,
             reel_window: Default::default(),
+            reel_window_at: std::cell::Cell::new(None),
             albums,
         };
         app.audio.set_volume(app.volume);
@@ -3757,33 +3770,28 @@ impl App {
         self.radial_glow_in(c, radius, glow, self.accent);
     }
 
-    /// `radial_glow` in another color.
+    /// `radial_glow` in another color: one quad with a baked falloff.
     fn radial_glow_in(&self, c: Vec2, radius: f32, glow: f32, color: Color) {
-        let lit = |a: f32| [(color.r * 255.0) as u8, (color.g * 255.0) as u8, (color.b * 255.0) as u8, (a * 255.0) as u8];
-        let v = |p: Vec2, color: [u8; 4]| Vertex { position: p.extend(0.0), uv: Vec2::ZERO, color, normal: Vec4::ZERO };
-        // Rings of falling brightness approximate a smooth falloff.
-        const STEPS: usize = 48;
-        const RINGS: usize = 6;
-        let mut vertices = vec![v(c, lit(glow))];
-        let mut indices = Vec::new();
-        for r in 1..=RINGS {
-            let t = r as f32 / RINGS as f32;
-            let alpha = glow * (1.0 - t).powi(2);
-            for k in 0..STEPS {
-                let a = k as f32 / STEPS as f32 * std::f32::consts::TAU;
-                vertices.push(v(c + vec2(a.cos(), a.sin()) * radius * t, lit(alpha)));
-            }
+        thread_local! {
+            static FALLOFF: Texture2D = {
+                // White, with alpha falling as (1 - r)^2 from the middle to the rim.
+                const N: usize = 128;
+                let mut px = vec![255u8; N * N * 4];
+                for y in 0..N {
+                    for x in 0..N {
+                        let d = vec2(x as f32 + 0.5, y as f32 + 0.5) / (N as f32 / 2.0) - Vec2::ONE;
+                        px[(y * N + x) * 4 + 3] = ((1.0 - d.length()).max(0.0).powi(2) * 255.0).round() as u8;
+                    }
+                }
+                let t = Texture2D::from_rgba8(N as u16, N as u16, &px);
+                t.set_filter(FilterMode::Linear);
+                t
+            };
         }
-        for k in 0..STEPS {
-            let next = (k + 1) % STEPS;
-            indices.extend([0, 1 + k as u16, 1 + next as u16]);
-            for r in 1..RINGS {
-                let (inner, outer) = (1 + (r - 1) * STEPS, 1 + r * STEPS);
-                let (a, b, c2, d) = (inner + k, inner + next, outer + next, outer + k);
-                indices.extend([a as u16, b as u16, c2 as u16, a as u16, c2 as u16, d as u16]);
-            }
-        }
-        draw_mesh(&Mesh { vertices, indices, texture: None });
+        FALLOFF.with(|t| {
+            let params = DrawTextureParams { dest_size: Some(Vec2::splat(2.0 * radius)), ..Default::default() };
+            draw_texture_ex(t, c.x - radius, c.y - radius, Color { a: glow.min(1.0), ..color }, params);
+        });
     }
 
     /// Draws a tape, or with `mirror` its reflection in the glossy floor its
