@@ -1790,7 +1790,7 @@ impl App {
         let album = &self.albums[i];
         let stripe = accent_color(tape.average);
         gfx::render_face(&scratch, &self.fonts, &covers, tape.shell, stripe, &album.album, &album.artist, &album.year, style);
-        gfx::copy_render_target(&scratch, target);
+        gfx::copy_render_target(&scratch, target, true);
         tape.dirty = false;
     }
 
@@ -1876,10 +1876,10 @@ impl App {
                 gfx::render_jcard(&painted, &self.fonts, &album.album, &album.artist, &tracks, page, plays, hires);
                 let target = match self.jcard.take() {
                     Some((_, _, rt)) => {
-                        gfx::copy_render_target(&painted, &rt);
+                        gfx::copy_render_target(&painted, &rt, true);
                         rt
                     }
-                    None => gfx::plain_copy(&painted),
+                    None => gfx::plain_copy(&painted, true),
                 };
                 self.jcard = Some((i, page, target));
             }
@@ -5297,7 +5297,7 @@ impl App {
             clear_background(Color::new(0.0, 0.0, 0.0, 0.0));
             self.draw_deck_body(lay);
             // Kept as a plain copy, drawn pixel for pixel.
-            let kept = gfx::plain_copy(&rt);
+            let kept = gfx::plain_copy(&rt, false);
             kept.texture.set_filter(FilterMode::Nearest);
             set_camera(&self.ui_camera());
             *cache = Some((d, kept));
