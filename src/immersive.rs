@@ -82,6 +82,9 @@ fn cover_tone(avg: Option<[u8; 3]>) -> Color {
     macroquad::color::hsl_to_rgb(h, (s * 1.4).min(0.65), 0.6)
 }
 
+/// Radians the player turns for each pixel it is dragged, across and down.
+const TURN: Vec2 = vec2(0.012, 0.008);
+
 /// Specks of light drifting in the air.
 const MOTES: u32 = 22;
 
@@ -112,6 +115,7 @@ impl App {
         self.immersive_tape = None;
         self.immersive_prev = None;
         self.immersive_text = (None, 0);
+        self.walkman_drag = None;
         // Whatever was half done in the library is put down.
         self.flipped = None;
         self.card_cursor = None;
@@ -312,7 +316,7 @@ impl App {
             self.set_backdrop(i);
         }
         let idle = get_time() - self.active_at > IDLE;
-        self.set_pointer(!idle || self.seek_drag.is_some());
+        self.set_pointer(!idle || self.seek_drag.is_some() || self.walkman_drag.is_some());
 
         if is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::F10) {
             self.set_immersive(false);
@@ -370,10 +374,16 @@ impl App {
                 self.seek_drag = Some(0.0);
             } else if let Some(k) = p.keys.iter().position(|r| r.center().distance(mouse) <= r.w / 2.0) {
                 self.press(k);
+            } else if let Some(k) = self.walkman_key_at(mouse) {
+                // The player's own keys work like the deck's.
+                self.press(k);
             } else if p.tape_rect().contains(mouse) {
-                self.press(1);
+                // Held, the player turns with the pointer; a click plays or pauses.
+                self.walkman_drag = Some((mouse, mouse, false));
+                self.walkman_spin_vel = Vec2::ZERO;
             }
         }
+        self.turn_walkman(mouse);
         if self.seek_drag.is_some() {
             let f = ((mouse.x - p.progress.x) / p.progress.w).clamp(0.0, 1.0);
             self.seek_drag = Some(f);
@@ -385,6 +395,44 @@ impl App {
                 }
                 self.seek_drag = None;
             }
+        }
+    }
+
+    /// Turns the player while it is held, and swings it back to its place
+    /// once let go, carrying on a little in the direction it was thrown.
+    fn turn_walkman(&mut self, mouse: Vec2) {
+        let dt = get_frame_time().clamp(0.001, 0.1);
+        if let Some((from, last, moved)) = self.walkman_drag {
+            let moved = moved || mouse.distance(from) > 4.0;
+            if moved {
+                let d = mouse - last;
+                let turn = vec2(d.x * TURN.x, d.y * TURN.y);
+                self.walkman_spin += turn;
+                self.walkman_spin.y = self.walkman_spin.y.clamp(-0.9, 0.9);
+                self.walkman_spin_vel = self.walkman_spin_vel * 0.5 + turn / dt * 0.5;
+            }
+            self.walkman_drag = Some((from, mouse, moved));
+            if is_mouse_button_released(MouseButton::Left) || !is_mouse_button_down(MouseButton::Left) {
+                self.walkman_drag = None;
+                if moved {
+                    // Back the short way round, however far it was spun.
+                    self.walkman_spin.x = (self.walkman_spin.x + PI).rem_euclid(std::f32::consts::TAU) - PI;
+                    self.walkman_spin_vel = self.walkman_spin_vel.clamp_length_max(14.0);
+                } else {
+                    self.press(1);
+                }
+            }
+            return;
+        }
+        // A spring a little short of critically damped: it settles with
+        // the faintest overshoot.
+        const STIFF: f32 = 30.0;
+        const DAMP: f32 = 8.5;
+        self.walkman_spin_vel += (-self.walkman_spin * STIFF - self.walkman_spin_vel * DAMP) * dt;
+        self.walkman_spin += self.walkman_spin_vel * dt;
+        if self.walkman_spin.length() < 0.0005 && self.walkman_spin_vel.length() < 0.001 {
+            self.walkman_spin = Vec2::ZERO;
+            self.walkman_spin_vel = Vec2::ZERO;
         }
     }
 
