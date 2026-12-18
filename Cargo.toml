@@ -31,8 +31,10 @@ lto = "fat"
 codegen-units = 1
 strip = true
 
-# macroquad 0.4.16 with one change, described in vendor/macroquad/PATCHED.md:
-# consecutive draw calls into one target share a render pass, so the
-# multisampled canvas is resolved once per frame instead of once per draw call.
+# Two dependencies carry one small change each, described in their
+# PATCHED.md: macroquad resolves the multisampled canvas once per frame
+# instead of once per draw call, and souvlaki's MPRIS thread waits for
+# changes instead of waking every 10 ms.
 [patch.crates-io]
 macroquad = { path = "vendor/macroquad" }
+souvlaki = { path = "vendor/souvlaki" }
