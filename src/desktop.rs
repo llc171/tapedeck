@@ -45,6 +45,11 @@ impl Desktop {
         Self { controls: None, events: channel().1, shown: None, state: None }
     }
 
+    /// Whether the desktop is being told what plays.
+    pub fn is_on(&self) -> bool {
+        self.controls.is_some()
+    }
+
     /// Requests from the desktop since the last call.
     pub fn events(&self) -> Vec<MediaControlEvent> {
         self.events.try_iter().collect()
@@ -58,7 +63,7 @@ impl Desktop {
         let Some(controls) = &mut self.controls else { return };
         match &now {
             Some(n) => {
-                let url = n.cover.as_ref().map(|p| format!("file://{}", p.display()));
+                let url = n.cover.as_deref().map(file_url);
                 let _ = controls.set_metadata(MediaMetadata {
                     title: Some(&n.title),
                     album: Some(&n.album),
@@ -92,6 +97,21 @@ impl Desktop {
             let _ = controls.set_volume(volume as f64);
         }
     }
+}
+
+/// A `file://` URL for `path`, percent-encoding all but unreserved bytes
+/// and slashes: a cover can sit in a folder named with spaces, `#` or `%`.
+fn file_url(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut url = String::from("file://");
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            url.push(b as char);
+        } else {
+            url.push_str(&format!("%{b:02X}"));
+        }
+    }
+    url
 }
 
 /// Opens the desktop's folder chooser (the XDG file chooser portal) at

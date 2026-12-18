@@ -385,6 +385,12 @@ pub fn spawn_cover_workers(jobs: Vec<(usize, PathBuf, PathBuf)>) -> (Receiver<Co
     (rx, done)
 }
 
+/// The album's cover image file, when it has one (as opposed to art in its
+/// tags), as an absolute path.
+pub fn cover_file(dir: &Path) -> Option<PathBuf> {
+    COVER_NAMES.iter().map(|name| dir.join(name)).find(|p| p.is_file()).and_then(|p| std::fs::canonicalize(p).ok())
+}
+
 fn cover_bytes(dir: &Path, first: &Path) -> Option<Vec<u8>> {
     for name in COVER_NAMES {
         if let Ok(bytes) = std::fs::read(dir.join(name)) {
