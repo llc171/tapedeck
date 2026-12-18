@@ -101,6 +101,8 @@ fn kept_face_target() -> RenderTarget {
     rt
 }
 
+/// Seconds between frames while something eases on its own.
+const ANIMATING_FRAME: f32 = 1.0 / 60.0;
 /// How many tapes beyond either end of the visible rail keep their faces
 /// painted, ready to scroll into view.
 const FACE_KEEP_MARGIN: f32 = 32.0;
@@ -2565,14 +2567,32 @@ impl App {
     /// used or is moving; a running tape only needs its reels, meters and
     /// lyrics kept smooth; a still deck can idle.
     fn frame_budget(&self) -> f32 {
-        if self.busy() {
+        if self.urgent() {
             0.0
+        } else if self.busy() {
+            // Things easing on their own are smooth enough at 60 fps, which
+            // spares fast displays from drawing them at their full rate,
+            // unless playing is set to run at the display's rate too.
+            ANIMATING_FRAME.min(self.settings.playing_frame())
         } else if self.audio.is_playing() || self.immersive {
             // The floating tape keeps drifting even when paused.
             self.settings.playing_frame()
         } else {
             self.settings.idle_frame()
         }
+    }
+
+    /// Being used by hand or working through something: drawn at the
+    /// display's rate. A second after the mouse or keys were last used
+    /// covers the hover and press animations they start.
+    fn urgent(&self) -> bool {
+        get_time() - self.active_at < 1.0
+            || (self.immersive && self.walkman_drag.is_some())
+            || self.seek_drag.is_some()
+            || self.knob_drag.is_some()
+            || self.rescan.is_some()
+            || !self.colors_saved
+            || self.has_dirty_kept_face()
     }
 
     /// Nothing is being used, moving or playing: the picture only changes
@@ -2594,22 +2614,27 @@ impl App {
         h.finish()
     }
 
+    /// Whether lyrics are on screen to slide when the line changes: always in
+    /// focus mode, and on the rail when its synced lyrics panel fits.
+    fn lyrics_shown(&self) -> bool {
+        match &self.lyrics {
+            Some(Lyrics::Synced(_)) => self.immersive || (self.view == View::Rail && self.layout().synced_lyrics_panel().is_some()),
+            _ => false,
+        }
+    }
+
+    /// Anything moving or being used, which a quiet frame would miss.
     fn busy(&self) -> bool {
         let now = get_time();
         let recent = |at: f64, span: f64| now - at < span;
-        recent(self.active_at, 3.0)
+        self.urgent()
             || self.settling
-            || recent(self.lyric_change.1, 0.6)
+            || (self.lyrics_shown() && recent(self.lyric_change.1, 0.6))
             || (self.immersive && recent(self.immersive_text_at.max(self.immersive_load_at), 1.6))
-            || (self.immersive && (self.walkman_drag.is_some() || self.walkman_spin.length() + self.walkman_spin_vel.length() > 0.002))
+            || (self.immersive && self.walkman_spin.length() + self.walkman_spin_vel.length() > 0.002)
             || recent(self.volume_at, 1.5)
             || recent(self.backdrop.2, 1.3)
             || self.toast.as_ref().is_some_and(|(_, at)| recent(*at, 2.7))
-            || self.seek_drag.is_some()
-            || self.knob_drag.is_some()
-            || self.rescan.is_some()
-            || !self.colors_saved
-            || self.has_dirty_kept_face()
             || (self.accent.r - self.accent_goal.r).abs() + (self.accent.g - self.accent_goal.g).abs() + (self.accent.b - self.accent_goal.b).abs() > 0.01
     }
 
