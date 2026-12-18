@@ -784,6 +784,9 @@ struct App {
     vu: (f32, f32),
     pressed: [f64; 4],
     saved_at: f64,
+    /// What was saved last, but for the playback position: a fingerprint
+    /// (see `persisted_key`) and the settings.
+    saved_key: (u64, Settings),
     dirty_state: bool,
     /// Immersive mode: the library and the deck give way to a floating
     /// player with the playing tape; see `immersive.rs`.
@@ -976,6 +979,7 @@ impl App {
             vu: (0.0, 0.0),
             pressed: [-1.0; 4],
             saved_at: 0.0,
+            saved_key: (0, saved.settings),
             dirty_state: false,
             immersive: saved.immersive,
             immersive_at: 0.0,
@@ -1008,6 +1012,8 @@ impl App {
             app.tapes[i].out = 1.0;
             app.slot_in = 1.0;
         }
+        // As loaded: nothing to save yet.
+        app.saved_key = (app.persisted_key(), app.settings);
         app
     }
 
@@ -1291,9 +1297,24 @@ impl App {
         true
     }
 
+    /// A fingerprint of everything `save` writes but the playback position,
+    /// cheap enough to take every frame: play counts and dates only grow,
+    /// so their sums stand in for them.
+    fn persisted_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.target.to_bits(), self.current, self.track, self.volume.to_bits(), self.fullscreen, self.sort_rev).hash(&mut h);
+        (std::mem::discriminant(&self.sort), std::mem::discriminant(&self.view)).hash(&mut h);
+        (&self.queue, self.learned, self.sfx, self.grid_top(), self.show_queue, &self.music_choice, self.immersive).hash(&mut h);
+        (self.plays.len(), self.plays.values().map(|&n| n as u64).sum::<u64>()).hash(&mut h);
+        (self.played_at.len(), self.played_at.values().sum::<u64>()).hash(&mut h);
+        h.finish()
+    }
+
     fn save(&mut self) {
         self.saved_at = get_time();
         self.dirty_state = false;
+        self.saved_key = (self.persisted_key(), self.settings);
         let state = Saved {
             scroll: self.target,
             album: self.current.map(|i| self.albums[i].rel.clone()),
@@ -3164,11 +3185,15 @@ impl App {
             || self.ruler_drag
             || self.seek_drag.is_some()
             || self.knob_drag.is_some();
-        // Changes are saved within 5 s; while only the playback position
-        // moves, every 30 s (pausing and quitting save at once).
-        let due = if self.dirty_state { 5.0 } else { 30.0 };
-        if !busy_scrolling && get_time() - self.saved_at > due && (self.dirty_state || self.audio.is_playing()) {
-            self.save();
+        // Changes are saved within 5 s, whatever made them; while only the
+        // playback position moves, every 30 s (pausing and quitting save at
+        // once).
+        let since = get_time() - self.saved_at;
+        if !busy_scrolling && since > 5.0 {
+            let changed = self.dirty_state || self.saved_key != (self.persisted_key(), self.settings);
+            if changed || (self.audio.is_playing() && since > 30.0) {
+                self.save();
+            }
         }
     }
 
