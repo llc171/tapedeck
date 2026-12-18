@@ -3,6 +3,7 @@ mod audio;
 mod desktop;
 mod gfx;
 mod immersive;
+mod walkman;
 mod library;
 mod mixtape;
 mod settings;
@@ -755,6 +756,12 @@ struct App {
     /// and the id of the tape it showed.
     immersive_at: f64,
     immersive_tape: Option<usize>,
+    /// When the tape in the immersive player last changed, and the id of the
+    /// tape it replaced, still on its way out.
+    immersive_load_at: f64,
+    immersive_prev: Option<usize>,
+    /// The printed front of the immersive player, painted once.
+    walkman_face: std::cell::RefCell<Option<RenderTarget>>,
     /// The mouse pointer is hidden while the immersive player sits idle.
     pointer_hidden: bool,
     /// The floating tape's window, repainted every frame with the reels turning.
@@ -917,6 +924,9 @@ impl App {
             immersive: saved.immersive,
             immersive_at: 0.0,
             immersive_tape: None,
+            immersive_load_at: 0.0,
+            immersive_prev: None,
+            walkman_face: Default::default(),
             pointer_hidden: false,
             reel_window: Default::default(),
             albums,
@@ -1710,13 +1720,16 @@ impl App {
 
     fn render_faces(&mut self) {
         let keep = (VISIBLE.0 - 96.0)..=(VISIBLE.1 + 96.0);
-        // The immersive player shows the playing tape wherever the rail is.
-        let shown = self.current.filter(|_| self.immersive);
-        if let Some(i) = shown.filter(|&i| self.tapes[i].dirty) {
-            self.render_tape_face(i);
+        // The immersive player shows the playing tape, and the one it is
+        // taking out, wherever the rail is.
+        let shown = if self.immersive { [self.current, self.immersive_prev.and_then(|id| self.index_of(id))] } else { [None, None] };
+        for i in shown.into_iter().flatten() {
+            if self.tapes[i].dirty {
+                self.render_tape_face(i);
+            }
         }
         for (i, tape) in self.tapes.iter_mut().enumerate() {
-            if tape.face.is_some() && !keep.contains(&(i as f32 - self.scroll)) && shown != Some(i) {
+            if tape.face.is_some() && !keep.contains(&(i as f32 - self.scroll)) && !shown.contains(&Some(i)) {
                 self.face_pool.push(tape.face.take().unwrap());
                 tape.dirty = true;
             }
@@ -5570,7 +5583,9 @@ async fn main() {
     prevent_quit();
 
     // Debug aid: TAPEDECK_SCREENSHOT=out.png renders a few seconds, saves a frame and exits.
+    // TAPEDECK_SHOT_FRAME picks the frame (240 by default), to catch an animation midway.
     let shot = std::env::var("TAPEDECK_SCREENSHOT").ok();
+    let shot_frame: u32 = std::env::var("TAPEDECK_SHOT_FRAME").ok().and_then(|v| v.parse().ok()).unwrap_or(240);
     if let Some(i) = std::env::var("TAPEDECK_FLIP").ok().and_then(|v| v.parse().ok()) {
         app.flipped = Some(i);
     }
@@ -5649,7 +5664,7 @@ async fn main() {
             spent = [0.0; 8];
         }
         if let Some(path) = &shot {
-            if frames == 240 {
+            if frames == shot_frame {
                 get_screen_data().export_png(path);
                 break;
             }
