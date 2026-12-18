@@ -737,9 +737,13 @@ struct App {
     key_focus: bool,
     /// MPRIS player for status bars and media keys.
     desktop: Desktop,
-    /// Cover written out for the desktop: tape id and file. Two files take
+    /// Cover shown on the desktop: tape id and file (None when it could
+    /// not be written). Art from tags is written out, to two files that take
     /// turns, so listeners that cache by path still notice a new cover.
-    desktop_art: Option<(usize, PathBuf)>,
+    desktop_art: Option<(usize, Option<PathBuf>)>,
+    /// Tag art being written out on another thread: tape id, and where the
+    /// file went once it is written.
+    desktop_art_job: Option<(usize, Receiver<PathBuf>)>,
     /// Playback position on the previous frame, to notice seeks.
     last_position: f32,
     /// The keyboard shortcut sheet over the stage, toggled with `?`.
@@ -942,6 +946,7 @@ impl App {
             key_focus: true,
             desktop: if saved.settings.mpris { Desktop::new() } else { Desktop::off() },
             desktop_art: None,
+            desktop_art_job: None,
             last_position: 0.0,
             show_help: false,
             card_cursor: None,
@@ -2527,27 +2532,50 @@ impl App {
             }
         }
 
+        if let Some((id, rx)) = &self.desktop_art_job {
+            match rx.try_recv() {
+                Ok(path) => self.desktop_art = Some((*id, Some(path))),
+                // The writer gave up (export_png panics on failure).
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.desktop_art = Some((*id, None)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+            if self.desktop_art.as_ref().is_some_and(|(done, _)| done == id) {
+                self.desktop_art_job = None;
+            }
+        }
         let now = self.current.and_then(|i| {
             let (album, tape) = (&self.albums[i], &self.tapes[i]);
             let track = album.tracks.get(self.track)?;
-            // Write the cover out once per tape, as soon as it has loaded.
-            if album.mix.is_none()
+            // Find the cover once per tape, as soon as it has loaded, and only
+            // while the desktop is listening: the album's cover file when it
+            // has one; otherwise its art, read back from the GPU and written
+            // out on another thread. One is written at a time, so the two
+            // files never get written at once.
+            if self.desktop.is_on()
+                && album.mix.is_none()
                 && self.desktop_art.as_ref().is_none_or(|(id, _)| *id != tape.id)
+                && self.desktop_art_job.is_none()
                 && let Some(tex) = &tape.cover
-                && let Some(dir) = dirs::cache_dir().map(|d| d.join("tapedeck"))
             {
-                let turn = self.desktop_art.as_ref().is_some_and(|(_, p)| p.ends_with("now-playing-0.png"));
-                let path = dir.join(format!("now-playing-{}.png", turn as u8));
-                let _ = std::fs::create_dir_all(&dir);
-                // Read back from the GPU bottom row first; turn it upright.
-                let mut image = tex.get_texture_data();
-                let row = image.width as usize * 4;
-                let flipped: Vec<u8> = image.bytes.chunks(row).rev().flatten().copied().collect();
-                image.bytes = flipped;
-                image.export_png(&path.to_string_lossy());
-                self.desktop_art = Some((tape.id, path));
+                if let Some(file) = library::cover_file(&album.dir) {
+                    self.desktop_art = Some((tape.id, Some(file)));
+                } else if let Some(dir) = dirs::cache_dir().map(|d| d.join("tapedeck")) {
+                    let turn = self.desktop_art.as_ref().is_some_and(|(_, p)| p.as_ref().is_some_and(|p| p.ends_with("now-playing-0.png")));
+                    let path = dir.join(format!("now-playing-{}.png", turn as u8));
+                    let mut image = tex.get_texture_data();
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let _ = std::fs::create_dir_all(&dir);
+                        // Read back bottom row first; turn it upright.
+                        let row = image.width as usize * 4;
+                        image.bytes = image.bytes.chunks(row).rev().flatten().copied().collect();
+                        image.export_png(&path.to_string_lossy());
+                        let _ = tx.send(path);
+                    });
+                    self.desktop_art_job = Some((tape.id, rx));
+                }
             }
-            let cover = self.desktop_art.as_ref().filter(|(id, _)| *id == tape.id).map(|(_, p)| p.clone());
+            let cover = self.desktop_art.as_ref().filter(|(id, _)| *id == tape.id).and_then(|(_, p)| p.clone());
             Some(NowPlaying {
                 title: track.title.clone(),
                 album: album.album.clone(),
