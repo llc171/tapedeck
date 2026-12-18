@@ -2,6 +2,7 @@
 mod audio;
 mod desktop;
 mod gfx;
+mod immersive;
 mod library;
 mod mixtape;
 mod settings;
@@ -377,6 +378,9 @@ struct Saved {
     /// Music folder chosen in the settings; MUSIC_DIR still wins.
     #[serde(default)]
     music_dir: Option<PathBuf>,
+    /// The window showed only the floating player.
+    #[serde(default)]
+    immersive: bool,
 }
 
 const LEARNED_LISTEN: u8 = 1;
@@ -744,6 +748,17 @@ struct App {
     pressed: [f64; 4],
     saved_at: f64,
     dirty_state: bool,
+    /// Immersive mode: the library and the deck give way to a floating
+    /// player with the playing tape; see `immersive.rs`.
+    immersive: bool,
+    /// When the floating tape last came in (on entering, or a new tape),
+    /// and the id of the tape it showed.
+    immersive_at: f64,
+    immersive_tape: Option<usize>,
+    /// The mouse pointer is hidden while the immersive player sits idle.
+    pointer_hidden: bool,
+    /// The floating tape's window, repainted every frame with the reels turning.
+    reel_window: std::cell::RefCell<Option<RenderTarget>>,
 }
 
 impl App {
@@ -899,6 +914,11 @@ impl App {
             pressed: [-1.0; 4],
             saved_at: 0.0,
             dirty_state: false,
+            immersive: saved.immersive,
+            immersive_at: 0.0,
+            immersive_tape: None,
+            pointer_hidden: false,
+            reel_window: Default::default(),
             albums,
         };
         app.audio.set_volume(app.volume);
@@ -1224,6 +1244,7 @@ impl App {
             show_queue: self.show_queue,
             settings: self.settings,
             music_dir: self.music_choice.clone(),
+            immersive: self.immersive,
         };
         if let Some(path) = state_path() {
             let _ = std::fs::create_dir_all(path.parent().unwrap());
@@ -1689,8 +1710,13 @@ impl App {
 
     fn render_faces(&mut self) {
         let keep = (VISIBLE.0 - 96.0)..=(VISIBLE.1 + 96.0);
+        // The immersive player shows the playing tape wherever the rail is.
+        let shown = self.current.filter(|_| self.immersive);
+        if let Some(i) = shown.filter(|&i| self.tapes[i].dirty) {
+            self.render_tape_face(i);
+        }
         for (i, tape) in self.tapes.iter_mut().enumerate() {
-            if tape.face.is_some() && !keep.contains(&(i as f32 - self.scroll)) {
+            if tape.face.is_some() && !keep.contains(&(i as f32 - self.scroll)) && shown != Some(i) {
                 self.face_pool.push(tape.face.take().unwrap());
                 tape.dirty = true;
             }
@@ -1912,6 +1938,8 @@ impl App {
         // Ctrl+, opens the settings, which then take all input.
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
         if self.show_settings {
+            // The immersive player may have hidden the pointer.
+            self.set_pointer(true);
             self.input_settings();
             return;
         }
@@ -1922,6 +1950,14 @@ impl App {
         if (ctrl && is_key_pressed(KeyCode::Comma)) || is_key_pressed(KeyCode::F2) {
             self.open_settings(true);
             while get_char_pressed().is_some() {}
+            return;
+        }
+        if self.immersive {
+            self.input_immersive();
+            return;
+        }
+        if is_key_pressed(KeyCode::F10) {
+            self.set_immersive(true);
             return;
         }
 
@@ -1978,6 +2014,7 @@ impl App {
             || lay.ruler.contains(mouse)
             || self.sort_pills(lay).iter().any(|(_, r)| r.contains(mouse))
             || self.view_pills(lay).iter().any(|(_, r)| r.contains(mouse))
+            || self.focus_pill(lay).contains(mouse)
             || self.sfx_pill(lay).contains(mouse)
             || self.gear_button(lay).contains(mouse);
         if is_mouse_button_pressed(MouseButton::Left) {
@@ -1991,6 +2028,9 @@ impl App {
                 self.save();
             } else if let Some((view, _)) = self.view_pills(lay).into_iter().find(|(_, r)| r.contains(mouse)) {
                 self.set_view(view);
+            } else if self.focus_pill(lay).contains(mouse) {
+                self.set_immersive(true);
+                return;
             } else if let Some((sort, _)) = self.sort_pills(lay).into_iter().find(|(_, r)| r.contains(mouse)) {
                 if sort == self.sort {
                     self.reverse_sort();
@@ -2469,7 +2509,8 @@ impl App {
             || (self.accent.r - self.accent_goal.r).abs() + (self.accent.g - self.accent_goal.g).abs() + (self.accent.b - self.accent_goal.b).abs() > 0.01;
         if busy {
             0.0
-        } else if self.audio.is_playing() {
+        } else if self.audio.is_playing() || self.immersive {
+            // The floating tape keeps drifting even when paused.
             self.settings.playing_frame()
         } else {
             self.settings.idle_frame()
@@ -2721,7 +2762,7 @@ impl App {
 
     fn view_pills(&self, lay: &Layout) -> Vec<(View, Rect)> {
         let sort_x = self.sort_pills(lay).first().map(|(_, r)| r.x).unwrap_or(lay.stage.right() - SP_L);
-        let mut x = sort_x - self.fonts.width("SORT", 10.0, false) - SP_S - SP_L;
+        let mut x = sort_x - self.fonts.width("SORT", 10.0, false) - SP_S - SP_L - self.focus_pill_w() - 4.0;
         let mut out: Vec<(View, Rect)> = View::ALL
             .iter()
             .rev()
@@ -2735,6 +2776,16 @@ impl App {
             .collect();
         out.reverse();
         out
+    }
+
+    fn focus_pill_w(&self) -> f32 {
+        self.fonts.width("FOCUS", 10.0, true) + 14.0
+    }
+
+    /// Switch into the immersive player, at the end of the view switches.
+    fn focus_pill(&self, lay: &Layout) -> Rect {
+        let x = self.view_pills(lay).last().map(|(_, r)| r.right() + 4.0).unwrap_or(lay.stage.x);
+        Rect::new(x, lay.stage.y + SP_M, self.focus_pill_w(), 18.0)
     }
 
     /// The "recording onto" badge; empty when not recording.
@@ -2964,12 +3015,14 @@ impl App {
 
     fn draw_backdrop(&self) {
         let (sw, sh) = (screen_width(), screen_height());
+        // The immersive player stands on the cover itself, not a faint wash.
+        let light = if self.immersive { 0.42 } else { 0.16 };
         let fade = ((get_time() - self.backdrop.2) / 1.2).min(1.0) as f32;
         let dest = Rect::new(-sw * 0.1, -sh * 0.1, sw * 1.2, sh * 1.2);
         for (slot, alpha) in [(self.backdrop.1, 1.0 - fade), (self.backdrop.0, fade)] {
             if let Some(tex) = slot.and_then(|i| self.tapes[i].blur.as_ref()) {
                 // A faint wash of the cover behind the panels.
-                cover_fit(tex, dest, 0.5, Color::new(0.16, 0.16, 0.16, alpha));
+                cover_fit(tex, dest, 0.5, Color::new(light, light, light, alpha));
             }
         }
     }
@@ -3551,7 +3604,7 @@ impl App {
     /// Sheet of keyboard and mouse shortcuts over the stage. Regular weight
     /// only: new sizes of the bold face here garbled its glyph atlas.
     fn draw_help(&self, lay: &Layout) {
-        const KEYS: [(&str, &str); 19] = [
+        const KEYS: [(&str, &str); 20] = [
             ("← →", "Previous / next tape"),
             ("↑ ↓", "Previous / next track (on a turned tape: pick a track)"),
             ("ENTER", "Play the tape or track in focus"),
@@ -3561,6 +3614,7 @@ impl App {
             ("-  =", "Volume down / up"),
             ("HOME", "Show the playing tape"),
             ("TAB", "Switch rail / grid"),
+            ("F10", "Immersive player (FOCUS); ESC leaves it"),
             ("TYPE", "Search; ← → step through matches, ESC clears"),
             ("F5", "Rescan the music folder"),
             ("CTRL+,  F2", "Settings"),
@@ -3603,6 +3657,16 @@ impl App {
         let s = lay.stage;
         let c = vec2(s.x + s.w * 0.1, s.bottom() - s.h * 0.12);
         let radius = s.w.max(s.h) * 0.9;
+        let gl = unsafe { get_internal_gl() };
+        gl.quad_gl.scissor(Some((s.x as i32, s.y as i32, s.w as i32, s.h as i32)));
+        self.radial_glow(c, radius, glow);
+        let gl = unsafe { get_internal_gl() };
+        gl.quad_gl.scissor(None);
+    }
+
+    /// A soft disc of the accent color, `glow` strong at `c` and fading to
+    /// nothing at `radius`.
+    fn radial_glow(&self, c: Vec2, radius: f32, glow: f32) {
         let lit = |a: f32| [(self.accent.r * 255.0) as u8, (self.accent.g * 255.0) as u8, (self.accent.b * 255.0) as u8, (a * 255.0) as u8];
         let v = |p: Vec2, color: [u8; 4]| Vertex { position: p.extend(0.0), uv: Vec2::ZERO, color, normal: Vec4::ZERO };
         // Rings of falling brightness approximate a smooth falloff.
@@ -3627,11 +3691,7 @@ impl App {
                 indices.extend([a as u16, b as u16, c2 as u16, a as u16, c2 as u16, d as u16]);
             }
         }
-        let gl = unsafe { get_internal_gl() };
-        gl.quad_gl.scissor(Some((s.x as i32, s.y as i32, s.w as i32, s.h as i32)));
         draw_mesh(&Mesh { vertices, indices, texture: None });
-        let gl = unsafe { get_internal_gl() };
-        gl.quad_gl.scissor(None);
     }
 
     /// Draws a tape, or with `mirror` its reflection in the glossy floor its
@@ -4000,6 +4060,10 @@ impl App {
             let on = view == self.view;
             self.fonts.draw(view.label(), r.x + 7.0, r.y + 13.0, 10.0, if on { BLACK } else { DIM }, true);
         }
+        let focus = self.focus_pill(lay);
+        let hot = focus.contains(mouse_position().into());
+        round_rect_lines(focus, R_CHIP, 1.0, if hot { Color { a: 1.0, ..self.accent } } else { Color::new(1.0, 1.0, 1.0, 0.35) });
+        self.fonts.draw("FOCUS", focus.x + 7.0, focus.y + 13.0, 10.0, if hot { INK } else { DIM }, true);
         for (sort, r) in pills {
             let on = sort == self.sort;
             self.fonts.draw(sort.label(), r.x + 7.0, r.y + 13.0, 10.0, if on { BLACK } else { DIM }, true);
@@ -5004,6 +5068,32 @@ impl App {
         }
     }
 
+    /// The deck's bottom line: the file's real format and what happens to it
+    /// on the way out, red when the player itself has to convert; for a
+    /// moment after a change, the volume instead.
+    fn signal(&self) -> (String, Color) {
+        let (signal, color) = match (&self.audio.error, self.current) {
+            (Some(e), _) => (e.clone(), REC),
+            (None, Some(i)) => {
+                let format = self.albums[i].tracks[self.track].format.clone().unwrap_or_default();
+                match self.audio.output {
+                    Some(o) if !o.native => (format!("{format}  LINEAR>{}K", o.rate / 1000), REC),
+                    Some(o) => match o.server_rate {
+                        Some(srv) if srv != o.rate => (format!("{format}  OUT {}  PW>{}K", khz(o.rate), srv / 1000), DIM),
+                        _ => (format!("{format}  OUT {}", khz(o.rate)), DIM),
+                    },
+                    None => (format, DIM),
+                }
+            }
+            (None, None) => (String::new(), DIM),
+        };
+        if get_time() - self.volume_at < 1.4 {
+            (format!("VOLUME  {:>3}%", (self.volume * 100.0).round() as u32), INK)
+        } else {
+            (signal, color)
+        }
+    }
+
     fn draw_deck(&self, lay: &Layout) {
         let d = lay.deck;
         let f = &self.fonts;
@@ -5206,28 +5296,7 @@ impl App {
             let left = format!("-{}", fmt_time(dur - pos));
             f.draw(&left, p.right() - f.width(&left, 10.0, false), time_y, 10.0, DIM, false);
         }
-        // Bottom line: the file's real format and what happens to it on the
-        // way out. Red when the player itself has to convert.
-        let (signal, signal_color) = match (&self.audio.error, self.current) {
-            (Some(e), _) => (e.clone(), REC),
-            (None, Some(i)) => {
-                let format = self.albums[i].tracks[self.track].format.clone().unwrap_or_default();
-                match self.audio.output {
-                    Some(o) if !o.native => (format!("{format}  LINEAR>{}K", o.rate / 1000), REC),
-                    Some(o) => match o.server_rate {
-                        Some(srv) if srv != o.rate => (format!("{format}  OUT {}  PW>{}K", khz(o.rate), srv / 1000), DIM),
-                        _ => (format!("{format}  OUT {}", khz(o.rate)), DIM),
-                    },
-                    None => (format, DIM),
-                }
-            }
-            (None, None) => (String::new(), DIM),
-        };
-        let (signal, signal_color) = if get_time() - self.volume_at < 1.4 {
-            (format!("VOLUME  {:>3}%", (self.volume * 100.0).round() as u32), INK)
-        } else {
-            (signal, signal_color)
-        };
+        let (signal, signal_color) = self.signal();
         f.draw(&f.fit(&signal, 10.0, false, dp.w - 16.0), dp.x + 8.0, dp.y + 45.0, 10.0, signal_color, false);
     }
 }
@@ -5505,6 +5574,9 @@ async fn main() {
     if let Some(i) = std::env::var("TAPEDECK_FLIP").ok().and_then(|v| v.parse().ok()) {
         app.flipped = Some(i);
     }
+    if std::env::var("TAPEDECK_VIEW").is_ok_and(|v| v == "immersive") {
+        app.set_immersive(true);
+    }
     if std::env::var("TAPEDECK_VIEW").is_ok_and(|v| v == "grid") {
         app.grid_metrics = { let g = app.grid(&app.layout()); (g.cols, g.row_h, g.area.h) };
         app.set_view(View::Grid);
@@ -5551,11 +5623,17 @@ async fn main() {
         set_camera(&app.ui_camera());
         clear_background(FRAME_BG);
         app.draw_backdrop();
-        app.draw_frame(&lay);
-        lap(3);
-        app.draw_stage(&lay);
-        lap(4);
-        app.draw_side(&lay);
+        if app.immersive {
+            lap(3);
+            app.draw_immersive();
+            lap(4);
+        } else {
+            app.draw_frame(&lay);
+            lap(3);
+            app.draw_stage(&lay);
+            lap(4);
+            app.draw_side(&lay);
+        }
         if app.show_settings {
             app.draw_settings();
         }
