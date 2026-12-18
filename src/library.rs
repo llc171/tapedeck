@@ -354,7 +354,10 @@ pub struct Cover {
 }
 
 pub const BLUR_SIZE: u16 = 10;
-const COVER_MAX_SIZE: u32 = 640;
+/// Covers are kept no larger than the widest place they are drawn at
+/// full size, the 468-pixel label of a tape face; smaller places use the
+/// texture's mipmaps.
+const COVER_MAX_SIZE: u32 = 480;
 
 /// Decodes covers on worker threads, nearest tapes first. `idx` is the
 /// tape's stable id. The counter tells how many jobs are finished, with or
