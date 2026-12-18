@@ -154,7 +154,7 @@ impl Face {
         use ab_glyph::Font as _;
         let bytes = std::fs::read(path).ok()?;
         let font = ab_glyph::FontVec::try_from_vec_and_index(bytes, 0).ok()?;
-        let units_per_em = font.units_per_em().unwrap_or_else(|| font.height_unscaled()).max(1.0);
+        let units_per_em = font.units_per_em().unwrap_or(1000.0).max(1.0);
         let chars = font.codepoint_ids().map(|(_, c)| c).collect();
         Some(Face { font, units_per_em, path: path.to_string(), chars })
     }
@@ -184,12 +184,15 @@ impl Face {
         use ab_glyph::Font as _;
         let id = self.font.glyph_id(c);
         let advance = self.advance(c, px);
-        // ab_glyph scales by the font's height (ascent - descent), not the em.
-        let scale = ab_glyph::PxScale::from(px * self.font.height_unscaled() / self.units_per_em);
-        let glyph = id.with_scale_and_position(scale, ab_glyph::point(0.0, 0.0));
-        let Some(outline) = self.font.outline_glyph(glyph) else {
+        let Some(curves) = self.font.outline(id) else {
             return Raster { xmin: 0.0, ymin: 0.0, width: 0, height: 0, advance, coverage: Vec::new() };
         };
+        // Scaled per em, as fontdue did. (ab_glyph's PxScale is per font
+        // height, ascent - descent, which a broken font can have at zero.)
+        let per_em = px / self.units_per_em;
+        let glyph = id.with_scale_and_position(px, ab_glyph::point(0.0, 0.0));
+        let factor = ab_glyph::PxScaleFactor { horizontal: per_em, vertical: per_em };
+        let outline = ab_glyph::OutlinedGlyph::new(glyph, curves, factor);
         let bounds = outline.px_bounds();
         let (width, height) = (bounds.width() as usize, bounds.height() as usize);
         let mut coverage = vec![0u8; width * height];

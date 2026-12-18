@@ -14,7 +14,8 @@ the app's 4x multisampled canvas resolved the full canvas N times.
 
 Now consecutive draw calls into the same target share one pass. A pass is
 ended when the next draw call goes to another target, before a pipeline
-that reads the screen texture, and at the end of `draw`. Before ending it,
+that reads the screen texture, before telemetry captures a draw call (it
+draws into a pass of its own), and at the end of `draw`. Before ending it,
 the scissor is reset to the whole target, because the blit that resolves it
 is clipped by the scissor test.
 
