@@ -40,10 +40,10 @@ thread_local! {
 }
 
 /// Copies what was painted into `from` (a render target, so stored upside
-/// down) into `to`, pixel for pixel, and gives `to` its mipmaps. Painting
-/// once into a shared multisampled target and keeping only a plain copy
-/// spares each kept texture its own multisample buffer.
-pub fn copy_render_target(from: &RenderTarget, to: &RenderTarget) {
+/// down) into `to`, pixel for pixel, giving `to` its mipmaps when asked.
+/// Painting into a multisampled target and keeping only a plain copy spares
+/// each kept texture its own multisample buffer.
+pub fn copy_render_target(from: &RenderTarget, to: &RenderTarget, mipmaps: bool) {
     let (w, h) = (to.texture.width(), to.texture.height());
     let mut cam = Camera2D::from_display_rect(Rect::new(0.0, 0.0, w, h));
     cam.render_target = Some(to.clone());
@@ -57,16 +57,18 @@ pub fn copy_render_target(from: &RenderTarget, to: &RenderTarget) {
     draw_texture_ex(&from.texture, 0.0, 0.0, WHITE, params);
     gl_use_default_material();
     set_default_camera();
-    filter_tape_texture(&to.texture);
+    if mipmaps {
+        filter_tape_texture(&to.texture);
+    }
 }
 
 /// A plain render target the size of `from` holding a copy of it (see
 /// `copy_render_target`), so a texture painted once through a multisampled
 /// target can be kept without its multisample buffer.
-pub fn plain_copy(from: &RenderTarget) -> RenderTarget {
+pub fn plain_copy(from: &RenderTarget, mipmaps: bool) -> RenderTarget {
     let to = render_target_ex(from.texture.width() as u32, from.texture.height() as u32, RenderTargetParams { sample_count: 1, depth: false });
     to.texture.set_filter(FilterMode::Linear);
-    copy_render_target(from, &to);
+    copy_render_target(from, &to, mipmaps);
     to
 }
 
@@ -1066,7 +1068,6 @@ pub fn render_face(
     draw_triangle(vec2(60.0, 0.0), vec2(200.0, 0.0), vec2(20.0, FACE_H), sheen);
     draw_triangle(vec2(20.0, FACE_H), vec2(200.0, 0.0), vec2(-120.0, FACE_H), sheen);
     set_default_camera();
-    filter_tape_texture(&target.texture);
 }
 
 pub const JCARD_SCALE: f32 = 2.0;
@@ -1199,7 +1200,6 @@ pub fn render_jcard(target: &RenderTarget, fonts: &Fonts, album: &str, artist: &
         fonts.draw_scaled(text, *x, *y, *font_size, font_scale, *color, *bold);
     }
     set_default_camera();
-    filter_tape_texture(&target.texture);
 }
 
 /// Printed card stock: specks and short fibres in the paper, and edges a

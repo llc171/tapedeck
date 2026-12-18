@@ -452,7 +452,7 @@ impl App {
         }
         // Only a plain copy is kept (it gets its smaller versions there);
         // the multisampled target goes once the copy is drawn.
-        *self.walkman_face.borrow_mut() = Some(gfx::plain_copy(&rt));
+        *self.walkman_face.borrow_mut() = Some(gfx::plain_copy(&rt, true));
     }
 
     /// The deck key (see `App::press`) of the player's key under `at`, in
