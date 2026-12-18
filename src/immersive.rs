@@ -82,6 +82,20 @@ fn cover_tone(avg: Option<[u8; 3]>) -> Color {
     macroquad::color::hsl_to_rgb(h, (s * 1.4).min(0.65), 0.6)
 }
 
+/// Specks of light drifting in the air.
+const MOTES: u32 = 22;
+
+/// A number in 0..1 that looks random but is always the same for `n`.
+fn unit_hash(n: u32) -> f32 {
+    let mut x = n.wrapping_mul(0x9e37_79b9) ^ 0x85eb_ca6b;
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x2c1b_3c6d);
+    x ^= x >> 12;
+    x = x.wrapping_mul(0x297a_2d39);
+    x ^= x >> 15;
+    (x & 0xff_ffff) as f32 / 0x100_0000 as f32
+}
+
 /// Seconds the track's text takes to come in, and between one line's start and the next's.
 const TEXT_IN: f32 = 0.5;
 const TEXT_STAGGER: f32 = 0.07;
@@ -160,7 +174,7 @@ impl App {
         };
 
         // Beside the player: the text, then the progress, keys and format
-        // line right under it, the whole column centered on the player.
+        // line right under it, the whole column level with the player's door.
         let card_w = (sw - 2.0 * SP_L).min(1240.0);
         let controls = 44.0 + 64.0;
         let tall = head + 2.0 * big_line + 32.0 + lyric_h * big_lyrics + 16.0 + controls;
@@ -179,7 +193,10 @@ impl App {
             let tape_y = top + (content_h - TAPE_GAP) / 2.0;
             let lines = head + title.len() as f32 * big_line + 40.0 + lyric_h * big_lyrics;
             let column = lines + 24.0 + controls;
-            let col_top = (tape_y - column / 2.0).clamp(top, top + content_h - column);
+            // Centered on the door rather than the whole body, which the
+            // keys on top make look lower than it is.
+            let door_y = tape_y - walkman::DOOR_RISE * tape_w;
+            let col_top = (door_y - column / 2.0).clamp(top, top + content_h - column);
             let bottom = col_top + column;
             let text = Rect::new(card.x + PAD + sway + tape_w + SIDE_GAP, col_top, text_w, column);
             let x = text.x;
@@ -390,6 +407,7 @@ impl App {
             let vertices = vec![shade(0.0, y0, a0), shade(sw, y0, a0), shade(sw, y1, a1), shade(0.0, y1, a1)];
             draw_mesh(&Mesh { vertices, indices: vec![0, 1, 2, 0, 2, 3], texture: None });
         }
+        self.draw_motes(tone, enter);
         let beat = if self.audio.is_playing() { self.beat } else { 0.0 };
         if self.current.is_some() {
             // The player lights the air around it in its cover's tone,
@@ -471,6 +489,29 @@ impl App {
             round_rect_lines(p.exit, R_CHIP, 1.0, Color::new(1.0, 1.0, 1.0, if hot { 0.8 } else { 0.35 } * chrome));
             let label = if hot { INK } else { DIM };
             f.draw("ESC  LIBRARY", p.exit.x + 8.0, p.exit.y + 15.0, 10.0, Color { a: chrome, ..label }, true);
+        }
+    }
+
+    /// Soft specks of light in the cover's tone drifting up through the air,
+    /// the nearer ones larger, brighter and quicker; each one twinkles.
+    fn draw_motes(&self, tone: Color, enter: f32) {
+        let (sw, sh) = (screen_width(), screen_height());
+        let t = get_time() as f32;
+        let span = sh + 80.0;
+        for k in 0..MOTES {
+            let h = |n: u32| unit_hash(k * 16 + n);
+            let near = h(1);
+            let speed = 5.0 + 16.0 * near;
+            let x = h(2) * sw + 30.0 * (t * 0.15 * (0.5 + h(3)) + 6.0 * h(4)).sin();
+            let y = sh + 40.0 - (t * speed + h(5) * span).rem_euclid(span);
+            let radius = 8.0 + 24.0 * near;
+            let twinkle = 0.5 + 0.5 * (t * (0.5 + h(6)) + 6.0 * h(7)).sin();
+            // Fading in from the foot of the window and out before its top.
+            let edge = smoothstep((sh + 40.0 - y) / 120.0) * smoothstep((y + 40.0) / 160.0);
+            let glow = (0.09 + 0.16 * near) * (0.35 + 0.65 * twinkle) * edge * enter;
+            if glow > 0.004 {
+                self.radial_glow_in(vec2(x, y), radius, glow, tone);
+            }
         }
     }
 
@@ -561,11 +602,12 @@ impl App {
         }
 
         // The line being sung: still small as it leaves the next line's
-        // place, full size by the time it gets to its own.
+        // place, full size by the time it gets to its own. The small one is
+        // gone before the large one shows, so the two never cross.
         let text = if line.words.is_empty() { ". . ." } else { line.words.as_str() };
         let base = sung_y + shift;
-        draw(text, base, small, false, DIM, 0.6 * (1.0 - settle));
-        let alpha = settle;
+        draw(text, base, small, false, DIM, 0.6 * (1.0 - smoothstep(t / 0.3)));
+        let alpha = smoothstep((t - 0.25) / 0.75);
         let fitted = f.fit(text, big, true, r.w);
         let w = f.width(&fitted, big, true);
         let x = start(w);
@@ -606,7 +648,15 @@ impl App {
         if let Some(dur) = dur {
             let frac = (pos / dur).clamp(0.0, 1.0);
             draw_rectangle(bar.x, y, bar.w * frac, h, self.accent);
-            draw_circle(bar.x + bar.w * frac, bar.center().y, if over { 6.0 } else { 4.0 }, self.accent);
+            let head = vec2(bar.x + bar.w * frac, bar.center().y);
+            let rad = if over { 6.0 } else { 4.0 };
+            // While the tape runs the playhead breathes, and swells on the beat.
+            if self.audio.is_playing() {
+                let breath = 0.5 + 0.5 * (get_time() as f32 * 2.4).sin();
+                let halo = rad + 3.0 + 2.0 * breath + 5.0 * self.beat;
+                draw_circle(head.x, head.y, halo, Color { a: 0.12 + 0.06 * breath + 0.2 * self.beat, ..self.accent });
+            }
+            draw_circle(head.x, head.y, rad, self.accent);
             if over && self.seek_drag.is_none() {
                 let at = ((mouse.x - bar.x) / bar.w).clamp(0.0, 1.0);
                 draw_rectangle(bar.x + bar.w * at - 0.5, bar.center().y - 6.0, 1.0, 12.0, DIM);
@@ -629,6 +679,11 @@ impl App {
             let tapped = now - self.pressed[k] < 0.12;
             let rad = if tapped { rad - 2.0 } else { rad };
             let ink = if k == 1 {
+                // A ring goes out from the play key on the beat.
+                let beat = if playing { self.beat } else { 0.0 };
+                if beat > 0.02 {
+                    ring(c.x, c.y, rad + 3.0 + 9.0 * (1.0 - beat), 1.5, Color { a: 0.5 * beat, ..self.accent });
+                }
                 draw_circle(c.x, c.y, rad, self.accent);
                 if hot {
                     draw_circle(c.x, c.y, rad, Color::new(1.0, 1.0, 1.0, 0.15));
