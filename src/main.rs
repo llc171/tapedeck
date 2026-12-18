@@ -5698,6 +5698,9 @@ async fn main() {
     // TAPEDECK_SHOT_FRAME picks the frame (240 by default), to catch an animation midway.
     let shot = std::env::var("TAPEDECK_SCREENSHOT").ok();
     let shot_frame: u32 = std::env::var("TAPEDECK_SHOT_FRAME").ok().and_then(|v| v.parse().ok()).unwrap_or(240);
+    // TAPEDECK_SHOT_AFTER takes it that many seconds in instead, however
+    // fast frames come (a hidden window may get one a second).
+    let shot_after: Option<f64> = std::env::var("TAPEDECK_SHOT_AFTER").ok().and_then(|v| v.parse().ok());
     if let Some(i) = std::env::var("TAPEDECK_FLIP").ok().and_then(|v| v.parse().ok()) {
         app.flipped = Some(i);
     }
@@ -5796,7 +5799,7 @@ async fn main() {
             draws = 0;
         }
         if let Some(path) = &shot {
-            if frames == shot_frame {
+            if shot_after.map_or(frames == shot_frame, |t| get_time() >= t) {
                 get_screen_data().export_png(path);
                 break;
             }
